@@ -1,52 +1,21 @@
 name: package
 
-# scripts/package.sh of this repository on a macOS runner, with UniXNU, NativeMetal
-# and uefi-sheng checkouts beside it. Works zero-config on forks: uses public default
-# platform seed 00000001 (with aks-data-identity=2 generating a unique per-device AKS
-# identity on first boot) and default account unixnu/password when secrets are unset.
-
+# Compile using disposable CI inputs. Only the kernel and its metadata leave the runner.
 on:
   workflow_dispatch:
     inputs:
       os:
-        description: "OS profile of the images"
         type: choice
-        options: ["macos", "27", "26", "17"]
+        options: ["macos"]
         default: "macos"
       page_size:
-        description: "CPU page size (16k/4k hybrid default for macos/27; 4k optional or required for 26/17)"
         type: choice
-        options: ["16k", "4k"]
+        options: ["16k"]
         default: "16k"
       ram:
-        description: "UEFI RAM memory-map target (all builds boot-8gb.img, boot-12gb.img and boot-16gb.img)"
         type: choice
-        options: ["all", "8gb", "12gb", "16gb"]
-        default: "all"
-      unixnu_ref:
-        description: "UniXNU core ref (empty: match this branch if it exists on UniXNU/UniXNU, else main)"
-        type: string
-        default: ""
-      init_data:
-        description: "Create a NEW installation seed if no saved seed exists (macos / iPadOS 27)"
-        type: boolean
-        default: true
-      data_size_gib:
-        description: "Optional Data partition size in GiB (empty: board.toml default)"
-        type: string
-        default: ""
-      unique_chip_id:
-        description: "Optional 8-hex-digit platform seed (empty: secret UNIXNU_UNIQUE_CHIP_ID, else default 00000001)"
-        type: string
-        default: ""
-      data_seed_url:
-        description: "Optional original data.dbr URL for an existing installation; otherwise use the saved cache"
-        type: string
-        default: ""
-      data_seed_sha256:
-        description: "Required SHA-256 when data_seed_url is supplied"
-        type: string
-        default: ""
+        options: ["12gb"]
+        default: "12gb"
 
 permissions:
   contents: read
@@ -65,7 +34,7 @@ jobs:
       - name: resolve refs and build paths
         id: refs
         env:
-          INPUT_UNIXNU_REF: ${{ inputs.unixnu_ref }}
+          INPUT_UNIXNU_REF: ""
           BRANCH_NAME: ${{ github.ref_name }}
           OS_INPUT: ${{ inputs.os }}
           PAGE_INPUT: ${{ inputs.page_size }}
@@ -83,8 +52,8 @@ jobs:
               echo "main"
             fi
           }
-          UNIXNU_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_UNIXNU_REF")
-          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "")
+          UNIXNU_REF=f6d2ecbb5efb16acddbdfba6dba3b93abda0a144
+          NATIVEMETAL_REF=db624fa171b0a414a6fd400b20a479749941d123
           EFFECTIVE_PAGE="$PAGE_INPUT"
           case "$OS_INPUT" in
             macos)
@@ -142,6 +111,13 @@ jobs:
           path: uefi-sheng
           submodules: false
 
+      - name: Verify isolated kernel build
+        run: |
+          test "${{ inputs.os }}" = macos
+          test "${{ inputs.ram }}" = 12gb
+          test "${{ inputs.page_size }}" = 16k
+          test "$(git -C device/drivers/ShengHidInput rev-parse HEAD)" = 07f2c525005a2eba0b610e3b687070d6c901bea3
+          test "$(git -C UniXNU rev-parse HEAD)" = f6d2ecbb5efb16acddbdfba6dba3b93abda0a144
       - name: select Xcode
         run: |
           XCODE_DEV=""
@@ -206,12 +182,12 @@ jobs:
           done
           [ "$ok" = 1 ]
 
-      - name: platform seed
+      - name: Runner-only placeholder seed
         id: seed-key
         env:
-          INPUT_SEED: ${{ inputs.unique_chip_id }}
-          SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
-          INPUT_DATA_GIB: ${{ inputs.data_size_gib }}
+          INPUT_SEED: ""
+          SECRET_SEED: ""
+          INPUT_DATA_GIB: ""
         run: |
           SEED="${INPUT_SEED:-${SECRET_SEED:-00000001}}"
           if ! [[ "$SEED" =~ ^[0-9a-fA-F]{8}$ ]]; then
@@ -239,51 +215,14 @@ jobs:
           path: UniXNU/.cache/apple-auth-deps
           key: apple-auth-deps-v0.1.3-mbedtls-3.6.2-${{ hashFiles('UniXNU/scripts/apple-auth-compat/anisetted/apple-auth-store-v1-md.patch') }}-${{ inputs.os }}
 
-      - uses: actions/cache/restore@v4
-        id: data-cache
-        if: steps.refs.outputs.uses_seed == 'true'
-        with:
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
-            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
-          key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
-
-      - name: prepare preserved Data seed
-        if: steps.refs.outputs.uses_seed == 'true'
-        env:
-          INIT_DATA: ${{ inputs.init_data }}
-          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
-        run: |
-          python3 - <<'PY'
-          import hashlib, json, os, pathlib, urllib.request
-          inputs = json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_text()).get('inputs', {})
-          path = pathlib.Path(os.environ['WORK_DIR']) / 'runtime/data.dbr'
-          url = (inputs.get('data_seed_url') or '').strip()
-          digest = (inputs.get('data_seed_sha256') or '').strip().lower()
-          if url:
-              print('::add-mask::' + url)
-              if not url.startswith('https://') or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
-                  raise SystemExit('A seed URL requires HTTPS and its SHA-256')
-              with urllib.request.urlopen(url, timeout=120) as source:
-                  data = source.read(64 * 1024 * 1024 + 1)
-              if len(data) > 64 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
-                  raise SystemExit('Seed size or SHA-256 mismatch')
-              if path.exists() and path.read_bytes() != data:
-                  raise SystemExit('Saved seed differs; preserve and inspect it instead of replacing this installation')
-              path.parent.mkdir(parents=True, exist_ok=True)
-              path.write_bytes(data)
-          if not path.is_file() and os.environ['INIT_DATA'] != 'true':
-              raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
-          PY
-
-      - name: package
+      - name: Package on isolated runner
         working-directory: device
         env:
           UNIXNU_UNIQUE_CHIP_ID: ${{ steps.seed-key.outputs.seed }}
-          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
-          UNIXNU_DATA_GIB: ${{ inputs.data_size_gib }}
+          UNIXNU_LAB_PASSWORD: ""
+          UNIXNU_DATA_GIB: ""
           GITHUB_TOKEN: ${{ github.token }}
-          INIT_DATA: ${{ inputs.init_data }}
+          INIT_DATA: "true"
           OS_PROFILE: ${{ inputs.os }}
           PAGE_SIZE: ${{ steps.refs.outputs.effective_page }}
           RAM_TARGET: ${{ inputs.ram }}
@@ -301,37 +240,36 @@ jobs:
             --unixnu ../UniXNU
             --uefi ../uefi-sheng
           )
+          # The packaging tool requires a synthetic input, discarded with the runner.
           if [ "$USES_SEED" = true ] && [ "$INIT_DATA" = true ]; then
             args+=(--init-data)
           fi
           scripts/package.sh "${args[@]}"
 
-      - uses: actions/cache/save@v4
-        if: always() && steps.refs.outputs.uses_seed == 'true' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
-        with:
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
-            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
-          key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
 
-      - name: installation seed backup
-        if: always() && steps.refs.outputs.uses_seed == 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
-        uses: actions/upload-artifact@v4
+      - name: Extract only embedded kernel and metadata
+        env:
+          OUT: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          set -eu
+          mkdir pen-kernel
+          for name in kernel.macho kernel.macho.crypto-hmac.json; do
+            mcopy -i "$OUT/payload/payload.img" "::/EFI/UniXNU/Payloads/$name" "pen-kernel/$name"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,os,hashlib
+          d=Path("pen-kernel")
+          m=json.loads((Path(os.environ["OUT"])/"package.manifest.json").read_bytes())
+          k=(d/"kernel.macho").read_bytes()
+          assert m["os_profile"]=="macos-27.3-26C5035r"
+          assert hashlib.sha256(k).hexdigest()==json.loads((d/"kernel.macho.crypto-hmac.json").read_bytes())["kernel_sha256"]
+          assert b"touch-pen" in k and b"[sheng-pen] M80p" in k
+          (d/"sources.json").write_text(json.dumps(dict(commit=os.environ["GITHUB_SHA"],revisions=m["revisions"],profile=m["os_profile"])))
+          PY
+      - uses: actions/upload-artifact@v4
         with:
-          name: installation-seed-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
-          retention-days: 1
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
-            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
-
-      - name: images
-        uses: actions/upload-artifact@v4
-        with:
-          name: images-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}${{ inputs.ram == 'all' && '' || format('-{0}', inputs.ram) }}
+          name: sheng-pen-kernel-12gb-16k
+          path: pen-kernel/
           retention-days: 1
           if-no-files-found: error
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/boot/boot*.img
-            ${{ steps.refs.outputs.work_dir }}/payload/payload.img
-            ${{ steps.refs.outputs.work_dir }}/kernel/kernel.macho
-            ${{ steps.refs.outputs.work_dir }}/package.manifest.json
