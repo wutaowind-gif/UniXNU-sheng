@@ -22,6 +22,7 @@
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 #include <IOKit/pwr_mgt/RootDomain.h>
 #endif
+#include "ShengPenInput.h"
 extern "C" {
 #include "GeniSpi.h"
 #include "NvtProtocol.h"
@@ -31,7 +32,6 @@ extern "C" {
 #include "TouchWake.h"
 #include "TouchDoze.h"
 #include "TouchTrace.h"
-#include "ShengPenInput.h"
 extern "C" bool native_hid_pen_report(int,int,unsigned,unsigned,int,int);
 extern "C" bool native_hid_pen_ble_sample(uint32_t *, uint64_t *, uint32_t *);
 #include "TouchDiagExport.h"
