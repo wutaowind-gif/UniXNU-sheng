@@ -1,9 +1,10 @@
-name: Sheng v1.0.0 AKS10 12GB R2
+name: Sheng v1.0.0 AKS10 12GB R2 Location 328
 on:
   push:
-    branches: [sheng-12g-aks10-r1]
+    branches: [sheng-12g-loc328]
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: package-${{ github.ref }}-macos-16k
@@ -197,6 +198,29 @@ jobs:
           done
           [ "$ok" = 1 ]
 
+      - name: Apply only reviewed sheng PR 328 (b842859e45a6d7c16e7c3abe68546a40e47bb0fa)
+        working-directory: device
+        run: |
+          set -euo pipefail
+          echo 'LS0tIGEvcGFja2FnZS9XaWZpTmV0LmNwcAorKysgYi9wYWNrYWdlL1dpZmlOZXQuY3BwCkBAIC05NCw3ICs5NCw3IEBAIGVudW0gewogLy8gZm9yIHRoZSBzY2FuLWRvbmUgZXZlbnQuCiBlbnVtIHsga1NjYW5UeXBlQ2FjaGVkID0gMyB9OwogLy8gZXZlbnRzCi1lbnVtIHsga0V2UG93ZXJDaGFuZ2VkID0gMSwga0V2U3NpZENoYW5nZWQgPSAyLCBrRXZCc3NpZENoYW5nZWQgPSAzLCBrRXZMaW5rQ2hhbmdlZCA9IDQsIGtFdkFzc29jRG9uZSA9IDksIGtFdlNjYW5Eb25lID0gMTAgfTsKK2VudW0geyBrRXZQb3dlckNoYW5nZWQgPSAxLCBrRXZTc2lkQ2hhbmdlZCA9IDIsIGtFdkJzc2lkQ2hhbmdlZCA9IDMsIGtFdkxpbmtDaGFuZ2VkID0gNCwga0V2QXNzb2NEb25lID0gOSwga0V2U2NhbkRvbmUgPSAxMCwga0V2U2NhbkNhY2hlVXBkYXRlZCA9IDE1IH07CiAvLyByZXN1bHRzIG9mIGFuIGFzc29jaWF0aW9uLCBhcyB0aGUgZnJhbWV3b3JrIG51bWJlcnMgdGhlbQogZW51bSB7IGtBc3NvY1BlbmRpbmcgPSAwLCBrQXNzb2NPayA9IDEsIGtBc3NvY0ZhaWxlZCA9IDIsIGtBc3NvY1RpbWVvdXQgPSA5LCBrQXNzb2NCYWRLZXkgPSAyMSB9OwogCkBAIC0xOTksNyArMTk5LDcgQEAgdm9pZCBwb3N0X2V2ZW50KHVpbnQzMl90IGNvZGUsIGNvbnN0IHZvaWQgKnBheWxvYWQsIHNpemVfdCBsZW5ndGgpIHsKICAgbXNnLmR2WzBdLmRhdGFfbGVuZ3RoID0gc2l6ZW9mIG5hbWU7IG1zZy5kdlswXS5kYXRhX3B0ciA9IG5hbWU7CiAgIG1zZy5kdlsxXS5kYXRhX2xlbmd0aCA9IHN0YXRpY19jYXN0PHVpbnQzMl90PihsZW5ndGgpOyBtc2cuZHZbMV0uZGF0YV9wdHIgPSBjb25zdF9jYXN0PHZvaWQgKj4ocGF5bG9hZCk7CiAgIGNvbnN0IGludCBlcnJvciA9IHNoZW5nX2tldl9wb3N0KCZtc2cpOwotICBpZiAoY29kZSAhPSBrRXZTY2FuRG9uZSB8fCBlcnJvcikgbG9nKDYsICJ3aWZpLW5ldDogZXZlbnQgJXUgYnl0ZXMgJXUgLT4gJWQiLCBjb2RlLCBzdGF0aWNfY2FzdDx1bnNpZ25lZD4obGVuZ3RoKSwgZXJyb3IpOworICBpZiAoKGNvZGUgIT0ga0V2U2NhbkRvbmUgJiYgY29kZSAhPSBrRXZTY2FuQ2FjaGVVcGRhdGVkKSB8fCBlcnJvcikgbG9nKDYsICJ3aWZpLW5ldDogZXZlbnQgJXUgYnl0ZXMgJXUgLT4gJWQiLCBjb2RlLCBzdGF0aWNfY2FzdDx1bnNpZ25lZD4obGVuZ3RoKSwgZXJyb3IpOwogfQogLy8gbGluayBzdGF0ZSBmb3IgdGhlIG5ldHdvcmsgY29uZmlndXJhdGlvbjogdGhlIGludGVyZmFjZSdzIGZsYWdzIGFuZCB0aGUgc3RhY2sncyBvd24gbGluayBldmVudHMKIHZvaWQgcG9zdF9saW5rKGJvb2wgdXApIHsKQEAgLTg4OCw3ICs4ODgsNyBAQCBpbnQgYXBwbGU4MDIxMShib29sIHNldCwgYXBwbGU4MDIxMXJlcSAmcnEpIHsKICAgICAvLyBBIGhlbGQgbmV0d29yayB0aGF0IGhhcyBub3QgYmVlbiBoZWFyZCBmb3IgYSBtaW51dGUgaXMgcGFzc2VkIG92ZXIgKFdpZmlTY2FuUG9saWN5LmgpLgogICAgIG53X2Jzc19pbmZvIGI7IGNvbnN0IGludCBjb3VudCA9IG53X3dpZmlfYnNzX2NvdW50KCk7CiAgICAgZG8gewotICAgICAgaWYgKGdTY2FuQ3Vyc29yID49IHN0YXRpY19jYXN0PHVuc2lnbmVkPihjb3VudCkgfHwgbndfd2lmaV9ic3NfZ2V0KHN0YXRpY19jYXN0PGludD4oZ1NjYW5DdXJzb3IpLCAmYikpIHsgZ1NjYW5DdXJzb3IgPSAwOyByZXR1cm4gRUlPOyB9ICAgLy8gYWZ0ZXIgdGhlIGxhc3QgcmVjb3JkCisgICAgICBpZiAoZ1NjYW5DdXJzb3IgPj0gc3RhdGljX2Nhc3Q8dW5zaWduZWQ+KGNvdW50KSB8fCBud193aWZpX2Jzc19nZXQoc3RhdGljX2Nhc3Q8aW50PihnU2NhbkN1cnNvciksICZiKSkgeyBjb25zdCBib29sIGhhZFJlc3VsdHMgPSBnU2NhbkN1cnNvciA+IDA7IGdTY2FuQ3Vyc29yID0gMDsgaWYgKGhhZFJlc3VsdHMpIHBvc3RfZXZlbnQoa0V2U2NhbkNhY2hlVXBkYXRlZCwgbnVsbHB0ciwgMCk7IHJldHVybiBFSU87IH0gICAvLyBhZnRlciB0aGUgbGFzdCByZWNvcmQKICAgICAgIGdTY2FuQ3Vyc29yKys7CiAgICAgfSB3aGlsZSAoc2hlbmdfd2lmaV9oZWxkX3N0YWxlKGIuYWdlX21zKSk7CiAgICAgZmlsbF9yZXN1bHQob3V0LnJlcywgYiwgcnEucmVxX2xlbik7Cg==' | base64 -D | git apply -
+          test "$(git diff --name-only)" = package/WifiNet.cpp
+          test "$(git hash-object package/WifiNet.cpp)" = 97dc0e1ee78af88ac48af9c7d2a19c352ed7780e
+          git diff --check
+          git diff --stat
+
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52033219769
+          name: sheng-aks10-r2-12gb-52033219769-14
+          path: original14
+      - name: Reuse only verified pristine attempt 14 seed
+        run: |
+          set -euo pipefail
+          echo "2b55071d4a0a23df8b58f5786590acc510ffe6a23050de6542d3eaa3ab180f68  original14/payload/payload.img" | shasum -a 256 -c -
+          mcopy -i original14/payload/payload.img ::/EFI/UniXNU/Payloads/scratch-data.img "$GITHUB_WORKSPACE/original14.dbr"
+          echo "cd142a5e32c63f20f968ad46a6da6cf402a2b02c07f2fc319bc45557d4fac179  original14.dbr" | shasum -a 256 -c -
+
       - name: package
         working-directory: device
         env:
@@ -204,7 +228,6 @@ jobs:
           UNIXNU_LAB_PASSWORD: "password"
           UNIXNU_DATA_GIB: "210"
           GITHUB_TOKEN: ${{ github.token }}
-          INIT_DATA: "true"
           OS_PROFILE: macos
           PAGE_SIZE: ${{ steps.refs.outputs.effective_page }}
           RAM_TARGET: 12gb
@@ -223,9 +246,7 @@ jobs:
             --unixnu ../UniXNU
             --uefi ../uefi-sheng
           )
-          if [ "$USES_SEED" = true ] && [ "$INIT_DATA" = true ]; then
-            args+=(--init-data)
-          fi
+          args+=(--data-ramdisk "$GITHUB_WORKSPACE/original14.dbr")
           scripts/package.sh "${args[@]}"
 
       - name: Verify fresh build and record boot hashes
@@ -249,13 +270,19 @@ jobs:
               digest = hashlib.sha256(path.read_bytes()).hexdigest()
               assert m['outputs'][key]['sha256'] == digest, name
               print(digest, name)
-          assert m['runtime']['data_volume_uuid']
+          import os
+          old = json.loads((Path(os.environ['GITHUB_WORKSPACE'])/'original14/package.manifest.json').read_text())
+          assert m['runtime']['data_volume_uuid'] == old['runtime']['data_volume_uuid']
+          assert m['runtime']['inputs']['data_ramdisk'] == old['runtime']['inputs']['data_ramdisk']
+          assert m['kernel_command_line'] == old['kernel_command_line']
+          assert 'data-reset' not in m['kernel_command_line']
+          assert hashlib.sha256((Path(os.environ['GITHUB_WORKSPACE'])/'device/package/WifiNet.cpp').read_bytes()).hexdigest() == '6b0f5ca45d17e86f2f269cfa381a604e7a0bf6f2c46ffed71ce4e8e6377e8489'
           PY
 
       - name: images
         uses: actions/upload-artifact@v4
         with:
-          name: sheng-aks10-r2-12gb-${{ github.run_id }}-${{ github.run_attempt }}
+          name: sheng-loc328-12gb-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 3
           if-no-files-found: error
           path: |
