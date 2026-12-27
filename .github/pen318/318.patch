@@ -1,0 +1,3366 @@
+diff --git a/package/BootDiagExport.c b/package/BootDiagExport.c
+index e757a3e..0029744 100644
+--- a/package/BootDiagExport.c
++++ b/package/BootDiagExport.c
+@@ -675,6 +675,21 @@ extern volatile uint32_t native_touch_frames __attribute__((weak_import));
+ extern volatile int native_touch_error __attribute__((weak_import));
+ extern volatile uint32_t native_touch_irq_stats[4] __attribute__((weak_import));
+ extern volatile uint32_t native_touch_wake_diag[6] __attribute__((weak_import));
++extern size_t sheng_pen_diag_format(char *buf, size_t cap) __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_tip_down __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_tip_up __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_ble_stale_ms __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_tap_slop __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_str_min __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_lift_drop __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_pscale __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_tilt_scale __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_pmax __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_barrel_btns __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_hover_move __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_pre_anchor_str __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_filt_min_mhz __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_filt_beta __attribute__((weak_import));
+ 
+ static int unixnu_require_root(const struct sysctl_req *req) {
+   if (!req->newptr) return 0;
+@@ -952,6 +967,56 @@ static const char d_led_mode[] BDE_DC = "Front privacy green LED mode (0=auto, 1
+ SYSCTL_PROC(_kern, OID_AUTO, unixnu_led_mode, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_led_mode, "I",
+             d_led_mode);
+ 
++static int unixnu_pen_sysctl_u32(struct sysctl_oid *oidp, struct sysctl_req *req,
++                                 volatile uint32_t *var, uint32_t minv, uint32_t maxv) {
++  if (!var) return ENOTSUP;
++  const int auth = unixnu_require_root(req);
++  if (auth) return auth;
++  int value = (int)__atomic_load_n(var, __ATOMIC_ACQUIRE);
++  const int error = sysctl_handle_int(oidp, &value, 0, req);
++  if (error || !req->newptr) return error;
++  if (value < (int)minv || value > (int)maxv) return EINVAL;
++  __atomic_store_n(var, (uint32_t)value, __ATOMIC_RELEASE);
++  return 0;
++}
++#define UNIXNU_PEN_SYSCTL(oidname, var, minv, maxv, desc) \
++  static int oidname SYSCTL_HANDLER_ARGS { \
++    (void)arg1; (void)arg2; \
++    return unixnu_pen_sysctl_u32(oidp, req, &var, minv, maxv); \
++  } \
++  static const char d_##oidname[] BDE_DC = desc; \
++  SYSCTL_PROC(_kern, OID_AUTO, oidname, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, \
++              NULL, 0, oidname, "I", d_##oidname)
++UNIXNU_PEN_SYSCTL(unixnu_pen_tip_down, sheng_pen_tip_down, 0u, 4095u,
++                  "Stylus BLE tip-down threshold (0..4095)");
++UNIXNU_PEN_SYSCTL(unixnu_pen_tip_up, sheng_pen_tip_up, 0u, 4095u,
++                  "Stylus BLE tip-up release hysteresis (0..4095)");
++UNIXNU_PEN_SYSCTL(unixnu_pen_ble_stale_ms, sheng_pen_ble_stale_ms, 40u, 1000u,
++                  "Stylus held-contact BLE stale timeout ms (40..1000)");
++UNIXNU_PEN_SYSCTL(unixnu_pen_tap_slop, sheng_pen_tap_slop, 0u, 200u,
++                  "Stylus click-anchor deadzone in 0.1-px units (0..200)");
++UNIXNU_PEN_SYSCTL(unixnu_pen_str_min, sheng_pen_str_min, 0u, 10000u,
++                  "Stylus capacitive tipStrength contact floor (0=off, 0..10000)");
++UNIXNU_PEN_SYSCTL(unixnu_pen_lift_drop, sheng_pen_lift_drop, 0u, 90u,
++                  "Stylus 2-frame fast-lift strength drop pct (0=off, 0..90)");
++UNIXNU_PEN_SYSCTL(unixnu_pen_pscale, sheng_pen_pscale, 0u, 1u,
++                  "Stylus pressure scale mode (0=0..1 fixed, 1=0..65535 u16)");
++UNIXNU_PEN_SYSCTL(unixnu_pen_tilt_scale, sheng_pen_tilt_scale, 0u, 2u,
++                  "Stylus tilt scale mode (0=norm, 1=deg, 2=s16)");
++UNIXNU_PEN_SYSCTL(unixnu_pen_pmax, sheng_pen_pmax, 256u, 65535u,
++                  "Stylus full-scale BLE pressure max (256..65535)");
++UNIXNU_PEN_SYSCTL(unixnu_pen_barrel_btns, sheng_pen_barrel_btns, 0u, 1u,
++                  "Stylus digitizer barrel button bits (0=off, 1=on)");
++UNIXNU_PEN_SYSCTL(unixnu_pen_hover_move, sheng_pen_hover_move, 0u, 1u,
++                  "Stylus mid-air hover cursor movement (0=off, 1=on)");
++UNIXNU_PEN_SYSCTL(unixnu_pen_pre_anchor_str, sheng_pen_pre_anchor_str, 0u, 10000u,
++                  "Stylus capacitive glass-contact pre-anchor floor (0=off, 0..10000)");
++UNIXNU_PEN_SYSCTL(unixnu_pen_filt_min_mhz, sheng_pen_filt_min_mhz, 0u, 50000u,
++                  "Stylus One-Euro filter min cutoff in mHz (0=off, 0..50000)");
++UNIXNU_PEN_SYSCTL(unixnu_pen_filt_beta, sheng_pen_filt_beta, 0u, 10000u,
++                  "Stylus One-Euro filter velocity slope beta (0..10000)");
++#undef UNIXNU_PEN_SYSCTL
++
+ static int unixnu_pm_settings SYSCTL_HANDLER_ARGS {
+ #pragma unused(oidp, arg1, arg2)
+   const uint32_t mode = sheng_power_read_mode();
+@@ -1628,6 +1693,14 @@ static int unixnu_disp_diag SYSCTL_HANDLER_ARGS {
+     DD_PUT(f_touch, native_touch_stage_done, &native_touch_frames ? native_touch_frames : 0u,
+            &native_touch_error ? native_touch_error : 0, i0, i1, i2, w0, w1, w2, w3, w4, w5);
+   }
++  if (&sheng_pen_diag_format) {
++    char prow[320];
++    prow[0] = '\0';
++    if (sheng_pen_diag_format(prow, sizeof prow) && prow[0]) {
++      static const char f_pen[] BL_DC_STR = "[pen] %s\n";
++      DD_PUT(f_pen, prow);
++    }
++  }
+ #pragma clang diagnostic pop
+   text[len] = 0;
+   const int error = SYSCTL_OUT(req, text, len);
+diff --git a/package/HidInputProbe.cpp b/package/HidInputProbe.cpp
+index e1e1dcb..3d98120 100644
+--- a/package/HidInputProbe.cpp
++++ b/package/HidInputProbe.cpp
+@@ -22,6 +22,13 @@ extern "C" IOService *native_hid_input_allocate(void);
+ extern "C" IOService *native_hid_touch_allocate(void);
+ extern "C" IOService *native_hid_power_key_allocate(void) __attribute__((weak_import));
+ #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++extern "C" IOService *native_hid_pen_allocate(unsigned) __attribute__((weak_import));
++extern "C" IOService *native_hid_pen_pointer_allocate(void) __attribute__((weak_import));
++extern "C" void native_hid_pen_ble_start(void) __attribute__((weak_import));
++extern "C" void sheng_pen_hid_static_init(void) __asm__("__GLOBAL__sub_I_ShengPenHidService.cpp") __attribute__((weak_import));
++extern "C" IOService *sheng_pen_hid_allocate(unsigned, unsigned, unsigned, unsigned) __attribute__((weak_import));
++#endif
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+ extern "C" void sheng_als_hid_static_init(void) __asm__("__GLOBAL__sub_I_ShengAlsHidService.cpp") __attribute__((weak_import));
+ extern "C" IOService *sheng_als_hid_allocate(void) __attribute__((weak_import));
+ #endif
+@@ -274,6 +281,25 @@ void native_hid_input_probe(void) {
+                         bool touchStarted=touch && touch->metaCast("IOHIDDevice") && touch->init() && touch->attach(resource) && touch->start(resource);
+                         if(!touchStarted && touch){touch->detach(resource);OSSafeReleaseNULL(touch);}
+                     }
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++                    unsigned penMode=0;
++                    if(started && &native_hid_pen_allocate && PE_parse_boot_argn("touch-pen",&penMode,sizeof(penMode)) && penMode>=1u && penMode<=3u) {
++                        IOService *pen=native_hid_pen_allocate(penMode);
++                        const bool penAttached=pen && pen->metaCast("IOHIDDevice") && pen->init() && pen->attach(resource);
++                        if(!penAttached || !pen->start(resource)) {
++                            if(penAttached)pen->detach(resource);
++                            OSSafeReleaseNULL(pen);
++                        }
++                        if(penMode==3u && &native_hid_pen_pointer_allocate) {
++                            IOService *ptr=native_hid_pen_pointer_allocate();
++                            const bool ptrAttached=ptr && ptr->metaCast("IOHIDDevice") && ptr->init() && ptr->attach(resource);
++                            if(!ptrAttached || !ptr->start(resource)) {
++                                if(ptrAttached)ptr->detach(resource);
++                                OSSafeReleaseNULL(ptr);
++                            }
++                        }
++                    }
++#endif
+                     if(started && split!=1) {
+                         thread_t guard=nullptr;
+                         if(kernel_thread_start(digitizerPairGuard,device,&guard)==KERN_SUCCESS)thread_deallocate(guard);
+@@ -314,6 +340,34 @@ void native_hid_input_probe(void) {
+                 }
+             }
+         }
++#endif
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++        unsigned penSvcMode = 0;
++        if (resource && native_hid_class_sizes[2] == 200 &&
++            &sheng_pen_hid_static_init && &sheng_pen_hid_allocate &&
++            PE_parse_boot_argn("touch-pen", &penSvcMode, sizeof(penSvcMode)) &&
++            (penSvcMode >= 4u && penSvcMode <= 6u)) {
++            unsigned penModel = 1u, penPmax = 0u, penTiltScale = 2u, penPscale = 1u;
++            PE_parse_boot_argn("touch-pen-model", &penModel, sizeof(penModel));
++            PE_parse_boot_argn("touch-pen-pmax", &penPmax, sizeof(penPmax));
++            PE_parse_boot_argn("touch-pen-tilt-scale", &penTiltScale, sizeof(penTiltScale));
++            PE_parse_boot_argn("touch-pen-pscale", &penPscale, sizeof(penPscale));
++            if (penPmax < 256u || penPmax > 65535u) penPmax = (penModel == 2u) ? 8191u : 4095u;
++            void *penHandle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
++            if (penHandle) {
++                sheng_pen_hid_static_init();
++                if (OSMetaClass::postModLoad(penHandle) == 0) {
++                    IOService *penSvc = sheng_pen_hid_allocate(penSvcMode, penPmax, penTiltScale, penPscale);
++                    const bool penSvcAttached = penSvc && penSvc->metaCast("IOHIDEventService") && penSvc->init() && penSvc->attach(resource);
++                    if (!penSvcAttached || !penSvc->start(resource)) {
++                        if (penSvcAttached) penSvc->detach(resource);
++                        OSSafeReleaseNULL(penSvc);
++                    } else if (&native_hid_pen_ble_start) {
++                        native_hid_pen_ble_start();
++                    }
++                }
++            }
++        }
+ #endif
+         OSSafeReleaseNULL(resource);OSSafeReleaseNULL(match);
+     }
+diff --git a/package/ShengBattery.cpp b/package/ShengBattery.cpp
+index 5cfadba..503af93 100644
+--- a/package/ShengBattery.cpp
++++ b/package/ShengBattery.cpp
+@@ -37,6 +37,9 @@ extern "C" {
+ #include "ShengChargeAuth.h"
+ #include "ShengChargeThermal.h"
+ #include "ShengPowerPolicy.h"
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++#include "ShengPenPower.h"
++#endif
+ #include "ThermalProbe.h"
+ #include "ThermalPolicy.h"
+ }
+@@ -165,6 +168,53 @@ class ShengBattery : public IOPMPowerSource {
+     uint32_t panAttempts = 0;
+ #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+     int rootAcSent = -1;    // the AC state last sent to IOPMrootDomain, -1 until first known reading
++    ShengPenPower penPower = {};
++    IOTimerEventSource *penTimer = nullptr;
++    bool penPowerEnabled = false;
++    uint32_t penLastHall = 0xffffffffu;
++    static constexpr uint32_t kPenPollMs = 2000u, kPenRequestMs = 500u;
++    void publishPenState() {
++        OSDictionary *dict = OSDictionary::withCapacity(16);
++        if (!dict) return;
++        const auto putU32 = [&](const char *k, uint32_t v) {
++            OSNumber *n = OSNumber::withNumber((unsigned long long)v, 32);
++            if (n) { dict->setObject(k, n); n->release(); }
++        };
++        const auto putU64 = [&](const char *k, uint64_t v) {
++            OSNumber *n = OSNumber::withNumber((unsigned long long)v, 64);
++            if (n) { dict->setObject(k, n); n->release(); }
++        };
++        putU32("Version", 1u);
++        putU32("Sequence", penPower.sequence);
++        putU64("SampleTimeMs", penPower.sampled_ms);
++        putU32("ValidMask", penPower.valid);
++        putU32("Errors", penPower.errors);
++        putU32("LastResult", (uint32_t)penPower.last_result);
++        static const char *const kPenNames[PenPowerFields] = {
++            "PenMacLow", "PenMacHigh", "TxIout", "TxVout", "Soc",
++            "Hall3", "Hall4", "TxState", "PlaceError"
++        };
++        for (unsigned i = 0; i < PenPowerFields; ++i) {
++            if ((penPower.valid >> i) & 1u) putU32(kPenNames[i], penPower.value[i]);
++        }
++        setProperty("ShengPenState", dict);
++        dict->release();
++        const uint32_t hallBits = (((penPower.valid >> PenHall3) & 1u) ? (penPower.value[PenHall3] & 0xffffu) : 0xffffu) |
++            ((((penPower.valid >> PenHall4) & 1u) ? (penPower.value[PenHall4] & 0xffffu) : 0xffffu) << 16);
++        if (hallBits != penLastHall) {
++            penLastHall = hallBits;
++            messageClients(kIOMessageServicePropertyChange);
++        }
++    }
++    static void penAction(OSObject *owner, IOTimerEventSource *sender) {
++        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
++        if (!self || !self->wasUp || !self->penPowerEnabled) return;
++        if (!self->systemSleeping) {
++            pen_power_begin(&self->penPower, chargeNowMs());
++            self->pump();
++        }
++        sender->setTimeoutMS(kPenPollMs);
++    }
+     IONotifier *sleepNotifier = nullptr;
+     volatile uint32_t wakePending = 0, sleepPending = 0;
+ 
+@@ -530,6 +580,9 @@ class ShengBattery : public IOPMPowerSource {
+         if (!wasUp) return;
+         if (auth.pending || bm.in_flight || bm.limit_in_flight || bm.keyboard_in_flight >= 0 ||
+             bm.suspend_in_flight >= 0 || bm.thermal_in_flight >= 0 || bm.fcc_in_flight != 0u) return;
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++        if (penPowerEnabled && penPower.in_flight) return;
++#endif
+         uint8_t out[SHENG_CHARGE_REQUEST_BYTES];
+         uint32_t n = sheng_battmgr_next(&bm, out);
+         if (!n) {
+@@ -549,6 +602,16 @@ class ShengBattery : public IOPMPowerSource {
+             const uint32_t delay = sheng_charge_auth_wait_ms(&auth, chargeNowMs());
+             if (delay) authTimer->setTimeoutMS(delay);
+         }
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++        if (!n && penPowerEnabled) {
++            n = pen_power_next(&penPower, out);
++            if (n) {
++                if (sheng_adsp_send(channel, out, n)) native_battery_stats[15] = native_battery_stats[15] + 1;
++                request->setTimeoutMS(kPenRequestMs);
++                return;
++            }
++        }
++#endif
+         if (!n) return;
+         if (sheng_adsp_send(channel, out, n)) native_battery_stats[15] = native_battery_stats[15] + 1;  // the timer skips the field
+         request->setTimeoutMS(kRequestMs);
+@@ -840,6 +903,10 @@ class ShengBattery : public IOPMPowerSource {
+                 self->lastChargeFaulted = false;
+                 sheng_battmgr_init(&self->bm);
+                 sheng_charge_auth_init(&self->auth, self->chargeAuthEnabled ? &kChargeCrypto : nullptr);
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++                if (self->penTimer) self->penTimer->cancelTimeout();
++                if (self->penPowerEnabled) { pen_power_invalidate(&self->penPower); self->publishPenState(); }
++#endif
+                 self->cableKnown = self->usbDisconnected = false;
+                 self->bm.sdp_limit_ua = self->sdpLimit;
+                 self->wasUp = false;
+@@ -864,6 +931,12 @@ class ShengBattery : public IOPMPowerSource {
+                 if (qcom_ucsi_start && self->ucsiDelayMs) {self->ucsiPending = true; self->ucsiTimer->setTimeoutMS(self->ucsiDelayMs);}
+                 else if (qcom_ucsi_start) self->ucsiSend(qcom_ucsi_start(self->ucsiOut));
+                 sheng_battmgr_refresh(&self->bm, 1);
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++                if (self->penPowerEnabled && self->penTimer) {
++                    pen_power_begin(&self->penPower, chargeNowMs());
++                    self->penTimer->setTimeoutMS(kPenPollMs);
++                }
++#endif
+                 self->pump();
+                 self->refresh->setTimeoutMS(kRefreshMs);
+             }
+@@ -886,6 +959,10 @@ class ShengBattery : public IOPMPowerSource {
+                 self->lastChargeFaulted = false;
+                 sheng_battmgr_init(&self->bm); self->bm.sdp_limit_ua = self->sdpLimit;
+                 sheng_charge_auth_init(&self->auth, self->chargeAuthEnabled ? &kChargeCrypto : nullptr);
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++                if (self->penTimer) self->penTimer->cancelTimeout();
++                if (self->penPowerEnabled) { pen_power_invalidate(&self->penPower); self->publishPenState(); }
++#endif
+                 self->cableKnown = self->usbDisconnected = false;
+             }
+         }
+@@ -963,6 +1040,17 @@ class ShengBattery : public IOPMPowerSource {
+                 self->handle(BmAnswer);
+                 continue;
+             }
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++            if (self->penPowerEnabled && self->penPower.in_flight) {
++                const int pr = pen_power_receive(&self->penPower, data, length, chargeNowMs());
++                if (pr) {
++                    self->request->cancelTimeout();
++                    if (pr == 2) self->publishPenState();
++                    self->pump();
++                    continue;
++                }
++            }
++#endif
+             const bool onlineReply = self->bm.in_flight && self->bm.cursor == BmUsbOnline;
+             const int result = sheng_battmgr_receive(&self->bm, data, length);
+             if (onlineReply && (result == BmAnswer || result == BmCycleDone) && (self->bm.valid >> BmUsbOnline) & 1) {
+@@ -982,6 +1070,13 @@ class ShengBattery : public IOPMPowerSource {
+         if (self->auth.pending) {
+             sheng_charge_auth_timeout(&self->auth, chargeNowMs()); self->handle(BmAnswer); return;
+         }
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++        if (self->penPowerEnabled && self->penPower.in_flight) {
++            if (pen_power_timeout(&self->penPower, chargeNowMs()) == 2) self->publishPenState();
++            self->pump();
++            return;
++        }
++#endif
+         const uint32_t before = self->bm.cycles_done;
+         sheng_battmgr_timeout(&self->bm);
+         self->handle(self->bm.cycles_done != before ? BmCycleDone : BmAnswer);
+@@ -1031,6 +1126,19 @@ public:
+         authTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::authAction);
+         acDebounceTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::acDebounceAction);
+         chargeThermalTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::chargeThermalAction);
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++        pen_power_init(&penPower);
++        uint32_t penArg = 0;
++        PE_parse_boot_argn("touch-pen", &penArg, sizeof penArg);
++        penPowerEnabled = (penArg >= 1u && penArg <= 6u);
++        if (penPowerEnabled && loop) {
++            penTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::penAction);
++            if (!penTimer || loop->addEventSource(penTimer) != kIOReturnSuccess) {
++                OSSafeReleaseNULL(penTimer);
++                penPowerEnabled = false;
++            }
++        }
++#endif
+         if (!loop || !ringLock || !inbox || !request || !refresh || !ucsiTimer || !panTimer || !authTimer ||
+             !acDebounceTimer || !chargeThermalTimer ||
+             loop->addEventSource(inbox) != kIOReturnSuccess ||
+diff --git a/package/ShengPenHidCore.h b/package/ShengPenHidCore.h
+new file mode 100644
+index 0000000..2c7feb3
+--- /dev/null
++++ b/package/ShengPenHidCore.h
+@@ -0,0 +1,260 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Pure C integer math, IOHIDEvent field constants, and container UUID helper
++// for ShengPenHidService (direct kernel IOHIDEventService bypassing
++// AppleUserHIDEventDriver DEXT on macOS 27.3 / 26C5035r).
++#ifndef SHENG_PEN_HID_CORE_H
++#define SHENG_PEN_HID_CORE_H
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// Panel dimensions (12.4" 3:2 display: 262.1 mm x 174.7 mm) in 16.16 IOFixed mm.
++#define SHENG_PEN_WIDTH_MM_FIXED           ((262u << 16) + 6554u)
++#define SHENG_PEN_HEIGHT_MM_FIXED          ((174u << 16) + 45875u)
++#define SHENG_PEN_POINTER_RESOLUTION_FIXED (400u << 16)
++
++// Raw NT36532E active-pen coordinate span (0..30479 x 0..20319).
++#define SHENG_PEN_RAW_X_MAX        30479
++#define SHENG_PEN_RAW_Y_MAX        20319
++#define SHENG_PEN_TILT_MAX_DEG     70
++
++// Pressure scaling modes for touch-pen-pscale=<0|1> in ShengPenHidService.
++#define SHENG_PEN_PRESSURE_SCALE_NORM  0u  // 0.0..1.0 in 16.16 IOFixed (0..0x10000 via setFixedValue)
++#define SHENG_PEN_PRESSURE_SCALE_U16   1u  // 0..65535 integer double (via setIntegerValue)
++
++// Tilt scaling modes for touch-pen-tilt-scale=<0|1|2> in ShengPenHidService.
++#define SHENG_PEN_TILT_SCALE_NORM  0u  // deg / 90.0 in 16.16 IOFixed ([-1.0, +1.0])
++#define SHENG_PEN_TILT_SCALE_DEG   1u  // raw degrees in 16.16 IOFixed ([-70.0, +70.0])
++#define SHENG_PEN_TILT_SCALE_S16   2u  // (deg * 32767 / 90) exact integer ([-32767, +32767])
++
++// HID Digitizer usage page & usages required for BackBoard:HID pen matching.
++#define SHENG_HID_USAGE_PAGE_DIGITIZER          0x0du
++#define SHENG_HID_USAGE_DIG_PEN                 0x02u
++#define SHENG_HID_USAGE_DIG_STYLUS              0x20u
++
++// Verified 26C5035r IOHIDFamily Digitizer event type & field constants
++// (cross-checked directly against 26C5035r IOHIDEvent::setIntegerValue/setFixedValue).
++#define SHENG_HID_EVENT_TYPE_DIGITIZER          11u
++#define SHENG_HID_SUPPORTED_EVENT_MASK_DIG      (1ULL << SHENG_HID_EVENT_TYPE_DIGITIZER)
++#define SHENG_HID_TRANSDUCER_TYPE_STYLUS        0u
++#define SHENG_HID_TRANSDUCER_TYPE_FINGER        2u
++#define SHENG_HID_TRANSDUCER_TYPE_HAND          3u
++#define SHENG_HID_ORIENTATION_TYPE_TILT         0u
++
++#define SHENG_HID_FIELD_DIG_X                   0x000b0000u
++#define SHENG_HID_FIELD_DIG_Y                   0x000b0001u
++#define SHENG_HID_FIELD_DIG_Z                   0x000b0002u
++#define SHENG_HID_FIELD_DIG_BUTTON_MASK         0x000b0003u
++#define SHENG_HID_FIELD_DIG_TYPE                0x000b0004u
++#define SHENG_HID_FIELD_DIG_INDEX               0x000b0005u
++#define SHENG_HID_FIELD_DIG_IDENTITY            0x000b0006u
++#define SHENG_HID_FIELD_DIG_EVENT_MASK          0x000b0007u
++#define SHENG_HID_FIELD_DIG_RANGE               0x000b0008u
++#define SHENG_HID_FIELD_DIG_TOUCH               0x000b0009u
++#define SHENG_HID_FIELD_DIG_PRESSURE            0x000b000au
++#define SHENG_HID_FIELD_DIG_AUX_PRESSURE        0x000b000bu
++#define SHENG_HID_FIELD_DIG_TWIST               0x000b000cu
++#define SHENG_HID_FIELD_DIG_TILT_X              0x000b000du
++#define SHENG_HID_FIELD_DIG_TILT_Y              0x000b000eu
++#define SHENG_HID_FIELD_DIG_COLLECTION          0x000b0016u
++#define SHENG_HID_FIELD_DIG_DISPLAY_INT         0x000b0019u
++
++#define SHENG_HID_DIG_EVENT_RANGE               (1u << 0)
++#define SHENG_HID_DIG_EVENT_TOUCH               (1u << 1)
++#define SHENG_HID_DIG_EVENT_POSITION            (1u << 2)
++#define SHENG_HID_DIG_EVENT_ATTRIBUTE           (1u << 6)
++
++#define SHENG_HID_TRANSDUCER_OPT_RANGE          0x00010000u
++#define SHENG_HID_TRANSDUCER_OPT_TOUCH          0x00020000u
++#define SHENG_HID_TRANSDUCER_OPT_DISPLAY_INT    0x00080000u
++
++static inline int32_t sheng_pen_scale_axis_fixed(int coord, int max_coord)
++{
++    if (max_coord <= 0 || coord <= 0) return 0;
++    if (coord >= max_coord) return 0x10000;
++    return (int32_t)(((int64_t)coord * 65536LL + (max_coord / 2)) / max_coord);
++}
++
++static inline int32_t sheng_pen_scale_pressure_fixed(uint32_t pressure, uint32_t pmax)
++{
++    if (!pressure || !pmax) return 0;
++    if (pressure >= pmax) return 0x10000;
++    return (int32_t)(((uint64_t)pressure * 65536ULL + (pmax / 2u)) / pmax);
++}
++
++static inline uint32_t sheng_pen_scale_pressure_u16(uint32_t pressure, uint32_t pmax)
++{
++    if (!pressure || !pmax) return 0u;
++    if (pressure >= pmax) return 65535u;
++    return (uint32_t)(((uint64_t)pressure * 65535ULL + (pmax / 2u)) / pmax);
++}
++
++static inline int sheng_pen_clamp_tilt_deg(int deg)
++{
++    if (deg < -SHENG_PEN_TILT_MAX_DEG) return -SHENG_PEN_TILT_MAX_DEG;
++    if (deg > SHENG_PEN_TILT_MAX_DEG) return SHENG_PEN_TILT_MAX_DEG;
++    return deg;
++}
++
++static inline int32_t sheng_pen_scale_tilt_fixed(int deg, uint32_t scale_mode)
++{
++    const int d = sheng_pen_clamp_tilt_deg(deg);
++    if (scale_mode == SHENG_PEN_TILT_SCALE_DEG) {
++        return (int32_t)((int64_t)d * 65536LL);
++    }
++    if (scale_mode == SHENG_PEN_TILT_SCALE_S16) {
++        const int64_t s16 = ((int64_t)d * 32767LL) / 90LL;
++        return (int32_t)(s16 * 65536LL);
++    }
++    // Default (SHENG_PEN_TILT_SCALE_NORM): deg / 90.0 in 16.16 IOFixed ([-1.0, +1.0]).
++    return (int32_t)(((int64_t)d * 65536LL) / 90LL);
++}
++
++static inline int16_t sheng_pen_scale_tilt_s16(int deg)
++{
++    const int d = sheng_pen_clamp_tilt_deg(deg);
++    int32_t v = (int32_t)(((int64_t)d * 32767LL) / 90LL);
++    if (v < -32767) v = -32767;
++    else if (v > 32767) v = 32767;
++    return (int16_t)v;
++}
++
++static inline uint32_t sheng_pen_hid_button_mask_ex(unsigned flags, int tip_contact, unsigned barrel_enable)
++{
++    // flags bit0 = inRange, bit1 = tip, bit2 = lower barrel (0x4E), bit3 = upper barrel (0x4B)
++    uint32_t mask = 0u;
++    if (tip_contact) mask |= 1u;         // bit 0: Primary / Tip (leftMouseDown)
++    if (barrel_enable) {
++        if (flags & 4u) mask |= 2u;      // bit 1: Barrel Switch (right/secondary)
++        if (flags & 8u) mask |= 4u;      // bit 2: Secondary Barrel Switch
++    }
++    return mask;
++}
++
++static inline uint32_t sheng_pen_hid_button_mask(unsigned flags, int tip_contact)
++{
++    return sheng_pen_hid_button_mask_ex(flags, tip_contact, 1u);
++}
++
++static inline uint32_t sheng_pen_hid_event_mask(int in_range, int prev_in_range,
++                                                int touch, int prev_touch,
++                                                int pos_changed, int attr_changed)
++{
++    uint32_t mask = 0u;
++    if (in_range != prev_in_range) mask |= SHENG_HID_DIG_EVENT_RANGE;
++    if (touch != prev_touch) mask |= SHENG_HID_DIG_EVENT_TOUCH;
++    if (in_range && pos_changed) mask |= SHENG_HID_DIG_EVENT_POSITION;
++    if (in_range && attr_changed) mask |= SHENG_HID_DIG_EVENT_ATTRIBUTE;
++    return mask;
++}
++
++// Pure-C 4-phase dispatch planner for kern.unixnu_pen_hover_move (0 or 1).
++// hover_move=0 (default): suppresses mid-air cursor motion while maintaining clean BackBoard
++// proximity enter/touch-down on contact and touch-up/proximity-exit on lift.
++// hover_move=1: full One-Euro stabilized hover + contact dispatch.
++typedef struct {
++    uint8_t in_range;
++    uint8_t touch;
++} ShengPenHidStep;
++
++typedef struct {
++    uint8_t count;
++    ShengPenHidStep steps[2];
++} ShengPenHidPlan;
++
++static inline ShengPenHidPlan sheng_pen_hid_plan_dispatch(int hover_move,
++                                                          int in_range,
++                                                          int touch,
++                                                          int prev_in_range,
++                                                          int prev_touch)
++{
++    ShengPenHidPlan plan;
++    plan.count = 0u;
++    plan.steps[0].in_range = 0u;
++    plan.steps[0].touch = 0u;
++    plan.steps[1].in_range = 0u;
++    plan.steps[1].touch = 0u;
++
++    if (hover_move) {
++        if (!in_range && !prev_in_range) return plan;
++        plan.count = 1u;
++        plan.steps[0].in_range = in_range ? 1u : 0u;
++        plan.steps[0].touch = (in_range && touch) ? 1u : 0u;
++        return plan;
++    }
++
++    if (in_range && touch) {
++        if (!prev_in_range) {
++            plan.count = 2u;
++            plan.steps[0].in_range = 1u;
++            plan.steps[0].touch = 0u;
++            plan.steps[1].in_range = 1u;
++            plan.steps[1].touch = 1u;
++        } else {
++            plan.count = 1u;
++            plan.steps[0].in_range = 1u;
++            plan.steps[0].touch = 1u;
++        }
++        return plan;
++    }
++
++    if (prev_touch) {
++        plan.count = 2u;
++        plan.steps[0].in_range = 1u;
++        plan.steps[0].touch = 0u;
++        plan.steps[1].in_range = 0u;
++        plan.steps[1].touch = 0u;
++        return plan;
++    }
++
++    if (prev_in_range) {
++        plan.count = 1u;
++        plan.steps[0].in_range = 0u;
++        plan.steps[0].touch = 0u;
++        return plan;
++    }
++
++    return plan;
++}
++
++// Deterministic built-in display container/display UUID matching NativeLegacyDisplay
++// (IOMFBUUID), NativeHidInput::publishContainerID, and ShengAlsHidCore.h bit-for-bit
++// (sequential FNV-1a of little-endian unique-chip-id + "builtin-display-container", UUID v5).
++static inline void sheng_pen_format_container_uuid(uint64_t seed, char out[37])
++{
++    static const char kLabel[] = "builtin-display-container";
++    static const char kHex[] = "0123456789ABCDEF";
++    static const uint8_t kDashAfter[16] = { 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0 };
++    uint8_t u[16];
++    uint64_t h = 0xcbf29ce484222325ULL;
++    for (unsigned i = 0; i < 8u; ++i) {
++        h = (h ^ ((seed >> (8u * i)) & 0xffu)) * 0x100000001b3ULL;
++    }
++    for (unsigned half = 0; half < 2u; ++half) {
++        for (unsigned k = 0; kLabel[k]; ++k) {
++            h = (h ^ (uint8_t)kLabel[k]) * 0x100000001b3ULL;
++        }
++        h = (h ^ (uint64_t)half) * 0x100000001b3ULL;
++        for (unsigned i = 0; i < 8u; ++i) {
++            u[half * 8u + i] = (uint8_t)(h >> (8u * i));
++        }
++    }
++    u[6] = (uint8_t)((u[6] & 0x0fu) | 0x50u);
++    u[8] = (uint8_t)((u[8] & 0x3fu) | 0x80u);
++    unsigned pos = 0u;
++    for (unsigned i = 0; i < 16u; ++i) {
++        out[pos++] = kHex[(u[i] >> 4) & 0x0fu];
++        out[pos++] = kHex[u[i] & 0x0fu];
++        if (kDashAfter[i]) out[pos++] = '-';
++    }
++    out[pos] = '\0';
++}
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/package/ShengPenHidService.cpp b/package/ShengPenHidService.cpp
+new file mode 100644
+index 0000000..a775a91
+--- /dev/null
++++ b/package/ShengPenHidService.cpp
+@@ -0,0 +1,517 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Pure-kernel macOS IOHIDEventService for Xiaomi Focus Stylus 1st-Gen (M80p).
++// Modeled after ShengAlsHidService.cpp and PAC-verified against
++// scripts/hid-event-service-26C5035r.json so hidd/WindowServer consume Stylus
++// IOHIDEvents directly with ZERO AppleUserHIDEventDriver DEXT in the stack:
++//   - Eliminates forced DigitizerTipThreshold = 75% (which blocked clicks)
++//   - Preserves full 0..1.0 pressure and independent X/Y tilt (avoids Apple's
++//     26C5035r IOHIDEvent::digitizerEventWithTiltOrientation yTilt bug)
++//   - Publishes exact built-in display IOMFBUUID (live IORegistry lookup with
++//     bit-exact NativeHidInput/ShengAlsHidCore v5 FNV-1a fallback)
++//   - Supports touch-pen=4 (Primary: Stylus collection parent + Stylus child),
++//     touch-pen=5 (A/B: Apple IOHIDEventDriver Finger collection parent + Stylus child),
++//     and touch-pen=6 (A/B: Flat single Stylus IOHIDEvent).
++#include <IOKit/hid/IOHIDEventService.h>
++#include <IOKit/hid/IOHIDEvent.h>
++#include <IOKit/IOLib.h>
++#include <IOKit/IOLocks.h>
++#include <IOKit/IOWorkLoop.h>
++#include <IOKit/IODeviceTreeSupport.h>
++#include <libkern/c++/OSArray.h>
++#include <libkern/c++/OSBoolean.h>
++#include <libkern/c++/OSData.h>
++#include <libkern/c++/OSDictionary.h>
++#include <libkern/c++/OSNumber.h>
++#include <libkern/c++/OSString.h>
++#include <mach/mach_time.h>
++#include <string.h>
++#include "ShengPenHidCore.h"
++#include "ShengPenHidService.h"
++
++// Direct non-virtual bindings into com.apple.iokit.IOHIDFamily (26C5035r) so
++// mutating IOHIDEvent never depends on IOHIDEvent's C++ vtable slot order/PAC.
++extern "C" {
++void sheng_iohid_event_set_int(IOHIDEvent *ev, uint32_t field, int32_t value, uint32_t options)
++    __asm__("__ZN10IOHIDEvent15setIntegerValueEjij");
++void sheng_iohid_event_set_fixed(IOHIDEvent *ev, uint32_t field, int32_t value, uint32_t options)
++    __asm__("__ZN10IOHIDEvent13setFixedValueEjij");
++void sheng_iohid_event_append_child(IOHIDEvent *parent, IOHIDEvent *child)
++    __asm__("__ZN10IOHIDEvent11appendChildEPS_");
++extern volatile uint32_t sheng_pen_pscale __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_tilt_scale __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_pmax __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_barrel_btns __attribute__((weak_import));
++extern volatile uint32_t sheng_pen_hover_move __attribute__((weak_import));
++}
++
++class ShengPenHidService;
++static ShengPenHidService *volatile gPenHidService = nullptr;
++static volatile uint32_t gPenHidEventCount = 0u;
++
++struct ShengPenSample {
++    int x;
++    int y;
++    unsigned pressure;
++    unsigned flags;
++    int tx;
++    int ty;
++};
++
++class ShengPenHidService : public IOHIDEventService {
++    OSDeclareDefaultStructors(ShengPenHidService)
++
++    IOWorkLoop *workLoop = nullptr;
++    OSString *transportStr = nullptr;
++    OSString *manufacturerStr = nullptr;
++    OSString *productStr = nullptr;
++    OSArray *usagePairs = nullptr;
++
++    unsigned penMode = 4u;      // 4 = Stylus collection+child, 5 = Finger parent+Stylus child, 6 = flat Stylus
++    unsigned pressureMax = 4095u;
++    unsigned tiltScale = SHENG_PEN_TILT_SCALE_S16;
++    unsigned pressureScale = SHENG_PEN_PRESSURE_SCALE_U16;
++    char displayUuidStr[37] = {};
++
++    bool prevInRange = false;
++    bool prevTouch = false;
++    int32_t prevX = -1;
++    int32_t prevY = -1;
++    uint32_t prevButtons = 0u;
++    int32_t prevPressure = -1;
++    int32_t prevTiltX = 0;
++    int32_t prevTiltY = 0;
++
++    const char *resolveDisplayUUID(char out[37]) {
++        // 1. Prefer live built-in IOMobileFramebufferLegacy's IOMFBUUID directly
++        //    (skip any external DP framebuffer where external == true).
++        if (OSDictionary *match = IOService::serviceMatching("IOMobileFramebufferLegacy")) {
++            if (OSIterator *it = IOService::getMatchingServices(match)) {
++                bool found = false;
++                while (!found) {
++                    OSObject *obj = it->getNextObject();
++                    if (!obj) break;
++                    IOService *fb = OSDynamicCast(IOService, obj);
++                    if (!fb) continue;
++                    OSObject *extObj = fb->copyProperty("external");
++                    const bool isExternal = (extObj == kOSBooleanTrue);
++                    OSSafeReleaseNULL(extObj);
++                    if (isExternal) continue;
++                    OSObject *uuidObj = fb->copyProperty("IOMFBUUID");
++                    if (OSString *s = OSDynamicCast(OSString, uuidObj)) {
++                        if (s->getLength() == 36u && s->getCStringNoCopy()) {
++                            memcpy(out, s->getCStringNoCopy(), 36u);
++                            out[36] = '\0';
++                            found = true;
++                        }
++                    }
++                    OSSafeReleaseNULL(uuidObj);
++                }
++                it->release();
++                if (found) {
++                    match->release();
++                    return "iomfb";
++                }
++            }
++            match->release();
++        }
++
++        // 2. Fallback: exact NativeLegacyDisplay / NativeHidInput / ShengAlsHidCore
++        //    FNV-1a UUID v5 derivation from /chosen/unique-chip-id.
++        uint64_t seed = 0;
++        if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
++            OSObject *idObj = chosen->copyProperty("unique-chip-id");
++            if (OSData *id = OSDynamicCast(OSData, idObj)) {
++                if (id->getLength() >= sizeof(seed) && id->getBytesNoCopy() != nullptr) {
++                    memcpy(&seed, id->getBytesNoCopy(), sizeof(seed));
++                }
++            }
++            OSSafeReleaseNULL(idObj);
++            chosen->release();
++        }
++        sheng_pen_format_container_uuid(seed, out);
++        return "chipid";
++    }
++
++    const char *publishDisplayIdentity() {
++        const char *src = resolveDisplayUUID(displayUuidStr);
++        setProperty("kUSBContainerID", displayUuidStr);
++        setProperty("displayUUID", displayUuidStr);
++        return src;
++    }
++
++    static bool appendUsagePair(OSArray *pairs, uint32_t usagePage, uint32_t usage) {
++        OSDictionary *pair = OSDictionary::withCapacity(2);
++        OSNumber *pageNum = OSNumber::withNumber((unsigned long long)usagePage, 32);
++        OSNumber *usageNum = OSNumber::withNumber((unsigned long long)usage, 32);
++        bool ok = false;
++        if (pairs && pair && pageNum && usageNum) {
++            pair->setObject("DeviceUsagePage", pageNum);
++            pair->setObject("DeviceUsage", usageNum);
++            ok = pairs->setObject(pair);
++        }
++        OSSafeReleaseNULL(usageNum);
++        OSSafeReleaseNULL(pageNum);
++        OSSafeReleaseNULL(pair);
++        return ok;
++    }
++
++    bool buildUsagePairs() {
++        // BackBoard:HID matches built-in pens only when DeviceUsagePairs includes BOTH
++        // (Digitizer=0x0D, Pen=0x02) AND (Digitizer=0x0D, Stylus=0x20). Returned from
++        // getDeviceUsagePairs() (vtable slot 294, PAC 0xefa8) so IOHIDEventService::start()
++        // preserves both pairs when SET_HID_PROPERTIES runs prior to registerService().
++        OSArray *pairs = OSArray::withCapacity(2);
++        if (!pairs) return false;
++        if (!appendUsagePair(pairs, SHENG_HID_USAGE_PAGE_DIGITIZER, SHENG_HID_USAGE_DIG_PEN) ||
++            !appendUsagePair(pairs, SHENG_HID_USAGE_PAGE_DIGITIZER, SHENG_HID_USAGE_DIG_STYLUS)) {
++            pairs->release();
++            return false;
++        }
++        OSSafeReleaseNULL(usagePairs);
++        usagePairs = pairs;
++        setProperty("DeviceUsagePairs", usagePairs);
++        return true;
++    }
++
++    void publishSurfaceAndThresholds() {
++        const bool collectionMode = (penMode != 6u);
++
++        OSDictionary *dims = OSDictionary::withCapacity(2);
++        OSNumber *w = OSNumber::withNumber((unsigned long long)SHENG_PEN_WIDTH_MM_FIXED, 32);
++        OSNumber *h = OSNumber::withNumber((unsigned long long)SHENG_PEN_HEIGHT_MM_FIXED, 32);
++        if (dims && w && h) {
++            dims->setObject("Width", w);
++            dims->setObject("Height", h);
++            setProperty("SurfaceDimensions", dims);
++        }
++        OSSafeReleaseNULL(h);
++        OSSafeReleaseNULL(w);
++        OSSafeReleaseNULL(dims);
++
++        setProperty("SupportedHIDEventMask", SHENG_HID_SUPPORTED_EVENT_MASK_DIG, 64);
++        setProperty("SupportsInk", 1ULL, 32);
++        setProperty("HIDPointerResolution", (unsigned long long)SHENG_PEN_POINTER_RESOLUTION_FIXED, 32);
++        setProperty("HIDPointerButtonCount", 3ULL, 32);
++        setProperty("DigitizerTipThreshold", 0ULL, 32);
++        setProperty("DigitizerCollectionDispatch", collectionMode);
++
++        OSDictionary *digDict = OSDictionary::withCapacity(2);
++        if (digDict) {
++            digDict->setObject("collectionDispatch", collectionMode ? kOSBooleanTrue : kOSBooleanFalse);
++            setProperty("Digitizer", digDict);
++            digDict->release();
++        }
++
++        // Expose displayUUID, kUSBContainerID, and DigitizerTipThreshold inside
++        // HIDEventServiceProperties too so IOHIDServiceClientCopyProperty / hidutil
++        // and WindowServer always see them cleanly.
++        OSDictionary *svcProps = OSDictionary::withCapacity(4);
++        OSNumber *thr = OSNumber::withNumber(0ULL, 32);
++        OSString *uuidObj = OSString::withCString(displayUuidStr);
++        if (svcProps && thr && uuidObj) {
++            svcProps->setObject("DigitizerTipThreshold", thr);
++            svcProps->setObject("displayUUID", uuidObj);
++            svcProps->setObject("kUSBContainerID", uuidObj);
++            setProperty("HIDEventServiceProperties", svcProps);
++        }
++        OSSafeReleaseNULL(uuidObj);
++        OSSafeReleaseNULL(thr);
++        OSSafeReleaseNULL(svcProps);
++    }
++
++    IOHIDEvent *buildDigitizerEvent(uint64_t ts, uint32_t transducerId, uint32_t type,
++                                    int32_t identity, bool inRange, bool touch, uint32_t buttons,
++                                    IOFixed fx, IOFixed fy, int32_t pressureVal,
++                                    int32_t tiltXVal, int32_t tiltYVal,
++                                    uint32_t eventMask, bool isCollection,
++                                    unsigned curPressureScale, unsigned curTiltScale) {
++        const IOOptionBits opts = SHENG_HID_TRANSDUCER_OPT_DISPLAY_INT |
++            (inRange ? SHENG_HID_TRANSDUCER_OPT_RANGE : 0u) |
++            (touch ? SHENG_HID_TRANSDUCER_OPT_TOUCH : 0u);
++        const IOFixed initPressure = (type == SHENG_HID_TRANSDUCER_TYPE_STYLUS &&
++                                      curPressureScale == SHENG_PEN_PRESSURE_SCALE_NORM)
++                                         ? (IOFixed)pressureVal
++                                         : 0;
++        IOHIDEvent *ev = IOHIDEvent::digitizerEvent(
++            ts, transducerId, type, inRange, buttons,
++            fx, fy, 0, initPressure, 0, 0, opts);
++        if (!ev) return nullptr;
++        sheng_iohid_event_set_int(ev, SHENG_HID_FIELD_DIG_IDENTITY, identity, 0u);
++        sheng_iohid_event_set_int(ev, SHENG_HID_FIELD_DIG_DISPLAY_INT, 1, 0u);
++        sheng_iohid_event_set_int(ev, SHENG_HID_FIELD_DIG_RANGE, inRange ? 1 : 0, 0u);
++        sheng_iohid_event_set_int(ev, SHENG_HID_FIELD_DIG_TOUCH, touch ? 1 : 0, 0u);
++        sheng_iohid_event_set_int(ev, SHENG_HID_FIELD_DIG_EVENT_MASK, (int32_t)eventMask, 0u);
++        sheng_iohid_event_set_int(ev, SHENG_HID_FIELD_DIG_BUTTON_MASK, (int32_t)buttons, 0u);
++        sheng_iohid_event_set_int(ev, SHENG_HID_FIELD_DIG_COLLECTION, isCollection ? 1 : 0, 0u);
++        if (type == SHENG_HID_TRANSDUCER_TYPE_STYLUS) {
++            if (curPressureScale == SHENG_PEN_PRESSURE_SCALE_U16) {
++                // 26C5035r setIntegerValue(0x000b000a) stores exact (double)val at _data+0x40
++                // (avoids 16.16 IOFixed +32767.9999 ceiling when scaling to 0..65535).
++                sheng_iohid_event_set_int(ev, SHENG_HID_FIELD_DIG_PRESSURE, pressureVal, 0u);
++            } else {
++                sheng_iohid_event_set_fixed(ev, SHENG_HID_FIELD_DIG_PRESSURE, (IOFixed)pressureVal, 0u);
++            }
++            // Set TiltX and TiltY independently (26C5035r orientationType is 0 = Tilt
++            // for Stylus; avoids Apple's digitizerEventWithTiltOrientation yTilt bug).
++            if (curTiltScale == SHENG_PEN_TILT_SCALE_S16) {
++                sheng_iohid_event_set_int(ev, SHENG_HID_FIELD_DIG_TILT_X, tiltXVal, 0u);
++                sheng_iohid_event_set_int(ev, SHENG_HID_FIELD_DIG_TILT_Y, tiltYVal, 0u);
++            } else {
++                sheng_iohid_event_set_fixed(ev, SHENG_HID_FIELD_DIG_TILT_X, (IOFixed)tiltXVal, 0u);
++                sheng_iohid_event_set_fixed(ev, SHENG_HID_FIELD_DIG_TILT_Y, (IOFixed)tiltYVal, 0u);
++            }
++        }
++        return ev;
++    }
++
++    static IOReturn reportAction(OSObject *owner, void *arg0, void *, void *, void *) {
++        ShengPenHidService *self = OSDynamicCast(ShengPenHidService, owner);
++        const auto *s = static_cast<const ShengPenSample *>(arg0);
++        if (!self || !s) return kIOReturnBadArgument;
++        return self->dispatchSample(*s);
++    }
++
++    IOReturn dispatchSingleStep(uint64_t ts, bool stepInRange, bool stepTouch,
++                                IOFixed fx, IOFixed fy, uint32_t buttons,
++                                int32_t curPressure, int32_t curTiltX, int32_t curTiltY,
++                                uint32_t curPscale, uint32_t curTscale) {
++        const bool posChanged = (fx != prevX || fy != prevY);
++        const bool attrChanged = (buttons != prevButtons || curPressure != prevPressure ||
++                                  curTiltX != prevTiltX || curTiltY != prevTiltY);
++        uint32_t eventMask = sheng_pen_hid_event_mask(
++            stepInRange ? 1 : 0, prevInRange ? 1 : 0,
++            stepTouch ? 1 : 0, prevTouch ? 1 : 0,
++            posChanged ? 1 : 0, attrChanged ? 1 : 0);
++        if (!eventMask && stepInRange) {
++            eventMask = SHENG_HID_DIG_EVENT_POSITION;
++        }
++
++        IOHIDEvent *root = nullptr;
++        if (penMode == 6u) {
++            // Mode 6 (A/B): Flat single Stylus IOHIDEvent (collection=0).
++            root = buildDigitizerEvent(ts, 1u, SHENG_HID_TRANSDUCER_TYPE_STYLUS, 1,
++                                       stepInRange, stepTouch, buttons, fx, fy, curPressure, curTiltX, curTiltY,
++                                       eventMask, false, curPscale, curTscale);
++        } else if (penMode == 5u) {
++            // Mode 5 (A/B): Exact Apple IOHIDEventDriver::handleDigitizerCollectionReport
++            // framing — Finger (2) collection parent + Stylus (0) child with full pressure/tilt.
++            root = buildDigitizerEvent(ts, 0u, SHENG_HID_TRANSDUCER_TYPE_FINGER, 2,
++                                       stepInRange, stepTouch, buttons, fx, fy, 0, 0, 0,
++                                       eventMask, true, curPscale, curTscale);
++            if (root) {
++                IOHIDEvent *child = buildDigitizerEvent(ts, 1u, SHENG_HID_TRANSDUCER_TYPE_STYLUS, 1,
++                                                        stepInRange, stepTouch, buttons, fx, fy, curPressure, curTiltX, curTiltY,
++                                                        eventMask, false, curPscale, curTscale);
++                if (!child) {
++                    root->release();
++                    return kIOReturnNoMemory;
++                }
++                sheng_iohid_event_append_child(root, child);
++                child->release();
++            }
++        } else {
++            // Mode 4 (Primary): Collection parent (Stylus, collection=1) + Stylus child
++            // (collection=0), carrying full pressure and independent TiltX/TiltY on both.
++            root = buildDigitizerEvent(ts, 0u, SHENG_HID_TRANSDUCER_TYPE_STYLUS, 1,
++                                       stepInRange, stepTouch, buttons, fx, fy, curPressure, curTiltX, curTiltY,
++                                       eventMask, true, curPscale, curTscale);
++            if (root) {
++                IOHIDEvent *child = buildDigitizerEvent(ts, 1u, SHENG_HID_TRANSDUCER_TYPE_STYLUS, 1,
++                                                        stepInRange, stepTouch, buttons, fx, fy, curPressure, curTiltX, curTiltY,
++                                                        eventMask, false, curPscale, curTscale);
++                if (!child) {
++                    root->release();
++                    return kIOReturnNoMemory;
++                }
++                sheng_iohid_event_append_child(root, child);
++                child->release();
++            }
++        }
++
++        if (!root) return kIOReturnNoMemory;
++        dispatchEvent(root, 0u);
++        root->release();
++
++        prevInRange = stepInRange;
++        prevTouch = stepTouch;
++        prevX = fx;
++        prevY = fy;
++        prevButtons = buttons;
++        prevPressure = curPressure;
++        prevTiltX = curTiltX;
++        prevTiltY = curTiltY;
++        __atomic_add_fetch(&gPenHidEventCount, 1u, __ATOMIC_RELAXED);
++        return kIOReturnSuccess;
++    }
++
++    IOReturn dispatchSample(const ShengPenSample &s) {
++        uint32_t curPmax = pressureMax;
++        if (&sheng_pen_pmax) {
++            const uint32_t v = __atomic_load_n(&sheng_pen_pmax, __ATOMIC_RELAXED);
++            if (v >= 256u && v <= 65535u) curPmax = v;
++        }
++        uint32_t curPscale = pressureScale;
++        if (&sheng_pen_pscale) {
++            const uint32_t v = __atomic_load_n(&sheng_pen_pscale, __ATOMIC_RELAXED);
++            if (v <= SHENG_PEN_PRESSURE_SCALE_U16) curPscale = v;
++        }
++        uint32_t curTscale = tiltScale;
++        if (&sheng_pen_tilt_scale) {
++            const uint32_t v = __atomic_load_n(&sheng_pen_tilt_scale, __ATOMIC_RELAXED);
++            if (v <= SHENG_PEN_TILT_SCALE_S16) curTscale = v;
++        }
++        uint32_t curBarrelBtns = 0u;
++        if (&sheng_pen_barrel_btns) {
++            curBarrelBtns = __atomic_load_n(&sheng_pen_barrel_btns, __ATOMIC_RELAXED) ? 1u : 0u;
++        }
++        uint32_t curHoverMove = 0u;
++        if (&sheng_pen_hover_move) {
++            curHoverMove = __atomic_load_n(&sheng_pen_hover_move, __ATOMIC_RELAXED) ? 1u : 0u;
++        }
++
++        const bool inRange = (s.flags & 1u) != 0u;
++        const bool touch = inRange && ((s.flags & 2u) != 0u) && s.pressure > 0u;
++        const ShengPenHidPlan plan = sheng_pen_hid_plan_dispatch(
++            curHoverMove ? 1 : 0,
++            inRange ? 1 : 0,
++            touch ? 1 : 0,
++            prevInRange ? 1 : 0,
++            prevTouch ? 1 : 0);
++        if (plan.count == 0u) {
++            return kIOReturnSuccess;
++        }
++
++        const IOFixed fx = sheng_pen_scale_axis_fixed(s.x, SHENG_PEN_RAW_X_MAX);
++        const IOFixed fy = sheng_pen_scale_axis_fixed(s.y, SHENG_PEN_RAW_Y_MAX);
++        const int32_t scaledPressure = touch
++            ? ((curPscale == SHENG_PEN_PRESSURE_SCALE_U16)
++                   ? (int32_t)sheng_pen_scale_pressure_u16(s.pressure, curPmax)
++                   : (int32_t)sheng_pen_scale_pressure_fixed(s.pressure, curPmax))
++            : 0;
++        const int32_t scaledTiltX = inRange
++            ? ((curTscale == SHENG_PEN_TILT_SCALE_S16)
++                   ? (int32_t)sheng_pen_scale_tilt_s16(s.tx)
++                   : (int32_t)sheng_pen_scale_tilt_fixed(s.tx, curTscale))
++            : 0;
++        const int32_t scaledTiltY = inRange
++            ? ((curTscale == SHENG_PEN_TILT_SCALE_S16)
++                   ? (int32_t)sheng_pen_scale_tilt_s16(s.ty)
++                   : (int32_t)sheng_pen_scale_tilt_fixed(s.ty, curTscale))
++            : 0;
++
++        const uint64_t baseTs = mach_absolute_time();
++        for (uint8_t idx = 0u; idx < plan.count; ++idx) {
++            const bool stepInRange = plan.steps[idx].in_range != 0u;
++            const bool stepTouch = plan.steps[idx].touch != 0u;
++            const uint32_t stepButtons = stepInRange
++                ? sheng_pen_hid_button_mask_ex(s.flags, stepTouch ? 1 : 0, curBarrelBtns)
++                : 0u;
++            const int32_t stepPressure = stepTouch ? scaledPressure : 0;
++            const int32_t stepTiltX = stepInRange ? scaledTiltX : 0;
++            const int32_t stepTiltY = stepInRange ? scaledTiltY : 0;
++            const IOReturn rc = dispatchSingleStep(baseTs + idx, stepInRange, stepTouch,
++                                                   fx, fy, stepButtons, stepPressure,
++                                                   stepTiltX, stepTiltY, curPscale, curTscale);
++            if (rc != kIOReturnSuccess) return rc;
++        }
++        return kIOReturnSuccess;
++    }
++
++public:
++    void configure(unsigned mode, unsigned pmax, unsigned tscale, unsigned pscale) {
++        penMode = (mode >= 4u && mode <= 6u) ? mode : 4u;
++        pressureMax = (pmax >= 256u && pmax <= 65535u) ? pmax : 4095u;
++        tiltScale = (tscale <= SHENG_PEN_TILT_SCALE_S16) ? tscale : SHENG_PEN_TILT_SCALE_S16;
++        pressureScale = (pscale <= SHENG_PEN_PRESSURE_SCALE_U16) ? pscale : SHENG_PEN_PRESSURE_SCALE_U16;
++        if (&sheng_pen_pmax) __atomic_store_n(&sheng_pen_pmax, pressureMax, __ATOMIC_RELEASE);
++        if (&sheng_pen_tilt_scale) __atomic_store_n(&sheng_pen_tilt_scale, tiltScale, __ATOMIC_RELEASE);
++        if (&sheng_pen_pscale) __atomic_store_n(&sheng_pen_pscale, pressureScale, __ATOMIC_RELEASE);
++    }
++
++    IOWorkLoop *getWorkLoop() const override {
++        return workLoop;
++    }
++
++    bool handleStart(IOService *provider) override {
++        if (!IOHIDEventService::handleStart(provider)) return false;
++
++        workLoop = IOWorkLoop::workLoop();
++        transportStr = OSString::withCString("SPI");
++        manufacturerStr = OSString::withCString("Xiaomi");
++        productStr = OSString::withCString("Sheng Focus Pen Service");
++        if (!workLoop || !transportStr || !manufacturerStr || !productStr) return false;
++        if (!buildUsagePairs()) return false;
++
++        setProperty("Built-In", true);
++        setProperty("DisplayIntegrated", true);
++        setProperty("HIDServiceSupport", true);
++        setProperty("HIDDefaultBehavior", true);
++        setProperty("PrimaryUsagePage", (unsigned long long)SHENG_HID_USAGE_PAGE_DIGITIZER, 32);
++        setProperty("PrimaryUsage", (unsigned long long)SHENG_HID_USAGE_DIG_PEN, 32);
++        const char *uuidSrc = publishDisplayIdentity();
++        publishSurfaceAndThresholds();
++
++        __atomic_store_n(&gPenHidService, this, __ATOMIC_RELEASE);
++        IOLog("[sheng-pen-svc] started mode=%u pmax=%u pscale=%u tiltScale=%u uuid=%s src=%s\n",
++              penMode, pressureMax, pressureScale, tiltScale, displayUuidStr, uuidSrc);
++        return true;
++    }
++
++    void handleStop(IOService *provider) override {
++        ShengPenHidService *expected = this;
++        (void)__atomic_compare_exchange_n(&gPenHidService, &expected, nullptr, false,
++                                          __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
++        IOHIDEventService::handleStop(provider);
++    }
++
++    void free() override {
++        ShengPenHidService *expected = this;
++        (void)__atomic_compare_exchange_n(&gPenHidService, &expected, nullptr, false,
++                                          __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
++        OSSafeReleaseNULL(usagePairs);
++        OSSafeReleaseNULL(transportStr);
++        OSSafeReleaseNULL(manufacturerStr);
++        OSSafeReleaseNULL(productStr);
++        OSSafeReleaseNULL(workLoop);
++        IOHIDEventService::free();
++    }
++
++    OSString *getTransport() override { return transportStr; }
++    OSString *getManufacturer() override { return manufacturerStr; }
++    OSString *getProduct() override { return productStr; }
++    OSArray *getDeviceUsagePairs() override { return usagePairs; }
++    UInt32 getLocationID() override { return 6u; }
++    UInt32 getVendorID() override { return 0x0022u; }
++    UInt32 getProductID() override { return 0x4d80u; }
++    UInt32 getPrimaryUsagePage() override { return SHENG_HID_USAGE_PAGE_DIGITIZER; }
++    UInt32 getPrimaryUsage() override { return SHENG_HID_USAGE_DIG_PEN; }
++
++    bool submitSample(const ShengPenSample &sample) {
++        if (!workLoop) return false;
++        ShengPenSample copy = sample;
++        return workLoop->runAction(&ShengPenHidService::reportAction, this, &copy) == kIOReturnSuccess;
++    }
++};
++
++OSDefineMetaClassAndStructors(ShengPenHidService, IOHIDEventService)
++
++extern "C" IOService *sheng_pen_hid_allocate(unsigned mode, unsigned pmax, unsigned tilt_scale, unsigned pressure_scale) {
++    ShengPenHidService *svc = new ShengPenHidService;
++    if (svc) svc->configure(mode, pmax, tilt_scale, pressure_scale);
++    return svc;
++}
++
++extern "C" int sheng_pen_hid_active(void) {
++    return __atomic_load_n(&gPenHidService, __ATOMIC_ACQUIRE) != nullptr ? 1 : 0;
++}
++
++extern "C" uint32_t sheng_pen_hid_event_count(void) {
++    return __atomic_load_n(&gPenHidEventCount, __ATOMIC_RELAXED);
++}
++
++extern "C" int sheng_pen_hid_report(int x, int y, unsigned pressure, unsigned flags, int tx, int ty) {
++    ShengPenHidService *svc = __atomic_load_n(&gPenHidService, __ATOMIC_ACQUIRE);
++    if (!svc) return 0;
++    ShengPenSample sample = { x, y, pressure, flags, tx, ty };
++    return svc->submitSample(sample) ? 1 : 0;
++}
+diff --git a/package/ShengPenHidService.h b/package/ShengPenHidService.h
+new file mode 100644
+index 0000000..abaff96
+--- /dev/null
++++ b/package/ShengPenHidService.h
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// C interface for ShengPenHidService (direct kernel IOHIDEventService for
++// Xiaomi Focus Stylus M80p on macOS 27.3, bypassing AppleUserHIDEventDriver).
++#ifndef SHENG_PEN_HID_SERVICE_H
++#define SHENG_PEN_HID_SERVICE_H
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++class IOService;
++extern "C" {
++#else
++struct IOService;
++typedef struct IOService IOService;
++#endif
++
++IOService *sheng_pen_hid_allocate(unsigned mode, unsigned pmax, unsigned tilt_scale, unsigned pressure_scale);
++int sheng_pen_hid_active(void);
++uint32_t sheng_pen_hid_event_count(void);
++int sheng_pen_hid_report(int x, int y, unsigned pressure, unsigned flags, int tx, int ty);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/package/ShengPenPower.h b/package/ShengPenPower.h
+new file mode 100644
+index 0000000..0a19c0b
+--- /dev/null
++++ b/package/ShengPenPower.h
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// PMIC GLINK wireless-pen dock state machine (properties 0x53..0x5b on
++// owner 32778 / type 1 / opcode 0x50).
++// Separate from BmFields: battery validity bitmap is already 32 bits.
++#ifndef SHENG_PEN_POWER_H
++#define SHENG_PEN_POWER_H
++
++#include <stdint.h>
++
++enum {
++    PenMacLow,
++    PenMacHigh,
++    PenIout,
++    PenVout,
++    PenSoc,
++    PenHall3,
++    PenHall4,
++    PenTxState,
++    PenPlaceError,
++    PenPowerFields
++};
++
++typedef struct {
++    uint32_t value[PenPowerFields], staging[PenPowerFields];
++    uint32_t valid, pending_valid, sequence, errors;
++    uint64_t sampled_ms, started_ms;
++    int32_t last_result;
++    uint8_t active, in_flight, cursor;
++} ShengPenPower;
++
++static inline uint32_t pen_power_u32(const uint8_t *p) {
++    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
++}
++
++static inline void pen_power_put(uint8_t *p, uint32_t v) {
++    for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> (i * 8));
++}
++
++static inline void pen_power_init(ShengPenPower *p) {
++    uint8_t *b = (uint8_t *)p;
++    for (unsigned i = 0; i < sizeof(*p); ++i) b[i] = 0;
++}
++
++static inline void pen_power_invalidate(ShengPenPower *p) {
++    p->active = p->in_flight = 0;
++    p->valid = p->pending_valid = 0;
++    p->sampled_ms = 0;
++    ++p->sequence;
++}
++
++static inline void pen_power_begin(ShengPenPower *p, uint64_t now) {
++    if (p->active) return;
++    p->active = 1;
++    p->cursor = p->in_flight = 0;
++    p->pending_valid = 0;
++    p->started_ms = now;
++}
++
++// Re-read PenMacLow/PenMacHigh at the end so an address is never assembled
++// across a pen swap mid-cycle.
++static inline unsigned pen_power_field(const ShengPenPower *p) {
++    static const uint8_t order[PenPowerFields + 2] = {
++        PenMacLow, PenMacHigh, PenHall3, PenHall4,
++        PenPlaceError, PenSoc, PenTxState, PenIout, PenVout,
++        PenMacLow, PenMacHigh
++    };
++    return order[p->cursor];
++}
++
++static inline unsigned pen_power_next(ShengPenPower *p, uint8_t out[24]) {
++    if (!p->active || p->in_flight) return 0;
++    pen_power_put(out, 32778u);
++    pen_power_put(out + 4, 1u);
++    pen_power_put(out + 8, 0x50u);
++    pen_power_put(out + 12, 0u);
++    pen_power_put(out + 16, 0x53u + pen_power_field(p));
++    pen_power_put(out + 20, 0u);
++    p->in_flight = 1;
++    return 24u;
++}
++
++static inline int pen_power_advance(ShengPenPower *p, uint64_t now) {
++    p->in_flight = 0;
++    if (++p->cursor < PenPowerFields + 2) return 1;
++    p->valid = (now >= p->started_ms && now - p->started_ms <= 5000u) ? p->pending_valid : 0u;
++    for (unsigned i = 0; i < PenPowerFields; ++i) p->value[i] = p->staging[i];
++    p->sampled_ms = p->started_ms;
++    p->active = 0;
++    ++p->sequence;
++    return 2;
++}
++
++static inline int pen_power_receive(ShengPenPower *p, const uint8_t *data, unsigned size, uint64_t now) {
++    if (!p->in_flight || size < 24u || pen_power_u32(data) != 32778u ||
++        pen_power_u32(data + 4) != 1u || pen_power_u32(data + 8) != 0x50u ||
++        pen_power_u32(data + 12) != 0x53u + pen_power_field(p)) return 0;
++    const unsigned field = pen_power_field(p);
++    const uint32_t value = pen_power_u32(data + 16);
++    p->last_result = (int32_t)pen_power_u32(data + 20);
++    if (p->last_result) {
++        p->pending_valid &= ~(1u << field);
++        ++p->errors;
++    } else if (p->cursor < PenPowerFields) {
++        p->staging[field] = value;
++        p->pending_valid |= 1u << field;
++    } else if (value != p->staging[field]) {
++        p->pending_valid &= ~3u;
++    }
++    return pen_power_advance(p, now);
++}
++
++static inline int pen_power_timeout(ShengPenPower *p, uint64_t now) {
++    if (!p->in_flight) return 0;
++    p->pending_valid &= ~(1u << pen_power_field(p));
++    p->last_result = -60;
++    ++p->errors;
++    return pen_power_advance(p, now);
++}
++
++#endif
+diff --git a/package/TouchPen.h b/package/TouchPen.h
+new file mode 100644
+index 0000000..ec9ad6c
+--- /dev/null
++++ b/package/TouchPen.h
+@@ -0,0 +1,198 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// N81A (Xiaomi Pad 6S Pro / NT36532E) active stylus 0x1d 4-plane tip/ring
++// decoder, M80p tilt LUT, and post-pen-lift palm rejection cooldown helper.
++// Offsets are relative to the THP payload (after the 257-byte SPI prefix).
++#ifndef SHENG_TOUCH_PEN_H
++#define SHENG_TOUCH_PEN_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++namespace shengPen {
++constexpr size_t kindOffset = 0x38;
++constexpr unsigned kind = 0x1d;
++constexpr unsigned planeOffset = 0x40 + 36;
++constexpr unsigned planeBytes = 480 * 2;
++constexpr int shortMax = 20319;
++constexpr int longMax = 30479;
++constexpr int pressureMax = 8191;
++constexpr unsigned inRange = 1, tip = 2, barrel = 4, secondBarrel = 8;
++constexpr uint64_t pressureTimeoutNs = 500000000ull;
++// Post-pen-lift palm rejection cooldown: suppress residual palm touches for
++// 250 ms after the active stylus leaves range/stream, and suppress a full-slot
++// burst (n == maxSlots) on the transition back to capacitive finger frames.
++constexpr uint64_t palmCooldownNs = 250000000ull;
++
++static inline unsigned currentPressure(unsigned value, uint64_t timestamp,
++                                       uint64_t now, uint64_t maxAge)
++{
++    return timestamp && now >= timestamp && now - timestamp < maxAge ? value : 0;
++}
++
++struct Point {
++    int x, y, tiltX, tiltY, tipStrength;
++};
++
++struct PalmCooldown {
++    uint64_t untilNs = 0;
++    bool burstGuard = false;
++    uint32_t dropped = 0;
++
++    void reset() {
++        untilNs = 0;
++        burstGuard = false;
++    }
++
++    // Arm cooldown whenever a stylus frame is seen or when leaving stylus stream.
++    void arm(uint64_t nowNs, uint64_t durationNs = palmCooldownNs) {
++        untilNs = nowNs + durationNs;
++        burstGuard = true;
++    }
++
++    // Returns true if this finger frame should be suppressed as post-pen palm
++    // or full-slot transition burst.
++    bool shouldDropFingerFrame(uint64_t nowNs, int contactCount, int maxSlots) {
++        if (untilNs && nowNs < untilNs) {
++            if (contactCount > 0) ++dropped;
++            return true;
++        }
++        if (burstGuard) {
++            if (contactCount >= maxSlots && maxSlots > 0) {
++                ++dropped;
++                return true;
++            }
++            if (contactCount == 0) {
++                burstGuard = false;
++            }
++        }
++        return false;
++    }
++};
++
++static inline int sample(const uint8_t *plane, unsigned index)
++{
++    const unsigned value = plane[index * 2] | (unsigned(plane[index * 2 + 1]) << 8);
++    return value < 0x8000 ? int(value) : int(value) - 0x10000;
++}
++
++static inline int clamp(int value, int low, int high)
++{
++    return value < low ? low : (value > high ? high : value);
++}
++
++template<unsigned Nodes, unsigned Lines, bool RowMajor>
++static bool axis(const uint8_t *plane, const uint16_t (&centres)[Nodes], int threshold, int &coordinate,
++                 int *energyOut = nullptr)
++{
++    const auto value = [&](unsigned node, unsigned line) {
++        return sample(plane, RowMajor ? line * Nodes + node : node * Lines + line);
++    };
++    unsigned peak = 0, line = 0;
++    int rawPeak = 0;
++    for (unsigned n = 0; n < Nodes; ++n) {
++        for (unsigned l = 0; l < Lines; ++l) {
++            const int signal = value(n, l);
++            if (signal > rawPeak) {
++                peak = n;
++                line = l;
++                rawPeak = signal;
++            }
++        }
++    }
++    if (!rawPeak) return false;
++
++    unsigned adjacent = line == 0 ? 1 : line - 1;
++    if (line + 1 < Lines && value(peak, line + 1) > value(peak, adjacent)) adjacent = line + 1;
++    const bool blend = value(peak, adjacent) > rawPeak / 6;
++    const auto response = [&](unsigned node) {
++        const int selected = value(node, line);
++        return blend ? selected + value(node, adjacent) - selected / 6 : selected;
++    };
++
++    int background = 0;
++    unsigned count = 0;
++    for (unsigned n = 0; n < Nodes; ++n) {
++        if (n + 3 < peak || n > peak + 3) {
++            background += response(n);
++            ++count;
++        }
++    }
++    background /= int(count);
++    const int centre = response(peak) - background;
++    const int left = peak ? clamp(response(peak - 1) - background, 0, centre > 0 ? centre : 0) : 0;
++    const int right = peak + 1 < Nodes ?
++        clamp(response(peak + 1) - background, 0, centre > 0 ? centre : 0) : 0;
++    const int energy = centre + left + right;
++    if (centre <= 0 || energy < threshold) return false;
++    if ((peak == 0 || peak + 1 == Nodes) && centre < 650 && left + right < centre / 4) return false;
++    if (energyOut) *energyOut = energy;
++
++    int offset = 0;
++    if (peak && peak + 1 < Nodes) {
++        const int strong = left > right ? left : right;
++        const int weak = left > right ? right : left;
++        const int farIndex = int(peak) + (left > right ? -2 : 2);
++        const int far = farIndex >= 0 && farIndex < int(Nodes) ?
++            response(unsigned(farIndex)) - background : int(int64_t(strong) * weak / centre);
++        const int denominator = (5 * (weak - centre) + 11 * (far - strong)) / 8;
++        if (denominator) offset = clamp((left - right) * 500 / denominator, -250, 250);
++    } else {
++        const int neighbour = left + right > 0 ? left + right : 1;
++        const int adjustment = clamp((centre - neighbour) * 40 / neighbour, 0, 500);
++        offset = peak == 0 ? 250 - adjustment : adjustment - 250;
++    }
++    coordinate = int(centres[peak]) * 10 + offset;
++    return true;
++}
++
++// M80p angle table matching n81a_nova_thp_config.ini. Low-energy ring leaves tilt neutral.
++static inline int tilt(int delta)
++{
++    constexpr int distances[] = {0, 500, 650, 870, 1010, 1080};
++    constexpr int angles[] = {0, 15, 30, 45, 60, 70};
++    const int magnitude = clamp(delta < 0 ? -delta : delta, 0, 1080);
++    unsigned i = 0;
++    while (i < 4 && magnitude >= distances[i + 1]) ++i;
++    const int angle = angles[i] + (magnitude - distances[i]) * (angles[i + 1] - angles[i]) /
++        (distances[i + 1] - distances[i]);
++    return delta < 0 ? -angle : angle;
++}
++
++static inline bool decode(const uint8_t *payload, size_t length, bool tracking, Point &point)
++{
++    if (length < planeOffset + 4 * planeBytes || payload[kindOffset] != kind) return false;
++    constexpr uint16_t shortCentres[] = {
++        26,78,130,182,234,286,338,390,442,494,546,598,650,702,754,806,
++        856,906,956,1006,1056,1106,1156,1206,1256,1306,1356,1406,1456,1506,
++        1556,1606,1656,1706,1756,1806,1856,1906,1956,2006
++    };
++    constexpr uint16_t longCentres[] = {
++        25,75,125,175,225,275,325,375,425,476,528,580,632,684,736,788,
++        840,892,944,996,1048,1099,1149,1199,1249,1299,1349,1399,1449,1499,
++        1549,1599,1649,1699,1749,1799,1849,1899,1949,2000,2052,2104,2156,
++        2208,2260,2312,2364,2416,2468,2520,2572,2623,2673,2723,2773,2823,
++        2873,2923,2973,3023
++    };
++    const uint8_t *planes = payload + planeOffset;
++    int shortAxis, longAxis;
++    int shortEnergy = 0, longEnergy = 0;
++    const int signalThreshold = tracking ? 200 : 260;
++    if (!axis<40,12,false>(planes, shortCentres, signalThreshold, shortAxis, &shortEnergy) ||
++        !axis<60,8,true>(planes + planeBytes, longCentres, signalThreshold, longAxis, &longEnergy)) return false;
++
++    const int tipStrength = shortEnergy < longEnergy ? shortEnergy : longEnergy;
++    point = {clamp(longAxis, 0, longMax), shortMax - clamp(shortAxis, 0, shortMax), 0, 0, tipStrength};
++    int ringShort, ringLong;
++    if (axis<40,12,false>(planes + 2 * planeBytes, shortCentres, 200, ringShort) &&
++        axis<60,8,true>(planes + 3 * planeBytes, longCentres, 200, ringLong)) {
++        const int dx = ringLong - longAxis, dy = shortAxis - ringShort;
++        if (dx >= -1500 && dx <= 1500 && dy >= -1500 && dy <= 1500) {
++            point.tiltX = tilt(dx);
++            point.tiltY = tilt(dy);
++        }
++    }
++    return true;
++}
++} // namespace shengPen
++
++#endif
+diff --git a/package/TouchPenStroke.h b/package/TouchPenStroke.h
+new file mode 100644
+index 0000000..da4ff22
+--- /dev/null
++++ b/package/TouchPenStroke.h
+@@ -0,0 +1,666 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Pure integer stroke, contact/lift, edge-hold and adaptive BLE pressure
++// state machine for Xiaomi Pad 6S Pro (sheng) N81A THP stylus frames.
++#ifndef SHENG_TOUCH_PEN_STROKE_H
++#define SHENG_TOUCH_PEN_STROKE_H
++
++#include <stdint.h>
++
++namespace penStroke {
++
++constexpr unsigned panelLongPx = 3048u;
++constexpr unsigned panelShortPx = 2032u;
++constexpr int rawLongMax = 30479;
++constexpr int rawShortMax = 20319;
++constexpr int rawEdgeZone = 480;
++constexpr unsigned hidAxisMax = 32767u;
++constexpr unsigned pressureMax = 8191u;
++
++// Coordinate-loss windows: hover exits quickly; active contact bridges brief
++// THP decode dropouts while BLE tip force remains positive.
++constexpr uint64_t hoverPositionAgeNs = 100000000ull;       // 100 ms
++constexpr uint64_t pressedPositionAgeNs = 150000000ull;     // 150 ms
++constexpr uint64_t freshPressedAgeNs = 200000000ull;        // 200 ms
++constexpr uint64_t edgePressedAgeNs = 300000000ull;         // 300 ms
++constexpr uint64_t contactEvidenceAgeNs = 50000000ull;      // 50 ms
++constexpr uint64_t pressedWakePollNs = 25000000ull;         // 25 ms
++
++// BLE pressure windows: tighten from 500 ms slow-batch fallback to 240 ms once
++// low-latency BLE updates (< 60 ms spacing) are observed.
++constexpr uint64_t pressureFastMaxAgeNs = 240000000ull;     // 240 ms
++constexpr uint64_t pressureSlowMaxAgeNs = 500000000ull;     // 500 ms
++constexpr uint64_t pressureInputMaxAgeNs = 120000000ull;    // 120 ms onset freshness
++constexpr uint64_t pressureFastGapNs = 60000000ull;         // 60 ms
++constexpr uint64_t pressureSlowGapNs = 120000000ull;        // 120 ms
++constexpr uint64_t pressureLeadNs = 8000000ull;             // 8 ms
++constexpr uint64_t pressureStartWaitNs = 16000000ull;       // 16 ms
++constexpr uint64_t liftConfirmNs = 16000000ull;             // 16 ms
++constexpr uint64_t preAnchorWindowNs = 120000000ull;        // 120 ms capacitive landing pre-anchor window
++constexpr uint64_t filterResetGapNs = 50000000ull;          // 50 ms gap resets One-Euro filter (zero fly-in)
++constexpr unsigned hoverMissLimit = 2u;
++
++static inline int clampCoord(int value, int low, int high) {
++    return value < low ? low : (value > high ? high : value);
++}
++
++static inline int64_t divQ16Round(int64_t num) {
++    return (num >= 0 ? (num + 32768LL) : (num - 32768LL)) / 65536LL;
++}
++
++// Pure-integer overflow-proof One-Euro alpha in Q16 (0..65536).
++// 2*pi ~= 6283/1000 (0.003% error); safe for fcMHz up to 250000 (250 Hz) and dtUs up to 50000.
++static inline uint64_t oneEuroAlphaQ16(uint64_t fcMHz, uint64_t dtUs) {
++    if (fcMHz == 0ull || dtUs == 0ull) return 65536ull;
++    if (fcMHz > 250000ull) fcMHz = 250000ull;
++    const uint64_t w = (6283ull * fcMHz) / 1000ull;         // mrad/s
++    const uint64_t x = (w * dtUs) / 1000ull;                // microradians
++    const uint64_t den = x + 1000000ull;
++    const uint64_t a = ((x << 16) + (den >> 1)) / den;
++    return a > 65536ull ? 65536ull : a;
++}
++
++static inline bool atRawPanelEdge(int rawX, int rawY) {
++    return rawX <= rawEdgeZone || rawX >= rawLongMax - rawEdgeZone ||
++           rawY <= rawEdgeZone || rawY >= rawShortMax - rawEdgeZone;
++}
++
++static inline bool atHidPanelEdge(unsigned hidX, unsigned hidY) {
++    constexpr unsigned edgeX = 48u * hidAxisMax / panelLongPx;
++    constexpr unsigned edgeY = 48u * hidAxisMax / panelShortPx;
++    return hidX <= edgeX || hidX >= hidAxisMax - edgeX ||
++           hidY <= edgeY || hidY >= hidAxisMax - edgeY;
++}
++
++static inline uint64_t positionAgeLimit(bool tipDown, bool bleFresh, bool atEdge) {
++    if (!tipDown) return hoverPositionAgeNs;
++    if (!bleFresh) return pressedPositionAgeNs;
++    return atEdge ? edgePressedAgeNs : freshPressedAgeNs;
++}
++
++// Timestamped ring of BLE pressure samples.
++struct PressureHistory {
++    struct Report {
++        uint64_t ns;
++        uint16_t force;
++    };
++    static constexpr unsigned capacity = 32u;
++    Report reports[capacity] = {};
++    unsigned next = 0;
++    unsigned count = 0;
++
++    void reset() {
++        next = 0;
++        count = 0;
++    }
++
++    void append(uint64_t ns, uint16_t force) {
++        if (!ns) return;
++        if (count > 0) {
++            const Report &prev = reports[(next + capacity - 1u) % capacity];
++            if (prev.ns == ns && prev.force == force) return;
++        }
++        reports[next] = {ns, force};
++        next = (next + 1u) % capacity;
++        if (count < capacity) ++count;
++    }
++
++    // Match the closest positive BLE pressure sample (>= minForce) around onsetNs
++    // without borrowing force from before liftNs or across an intermediate sub-threshold report.
++    Report forOnset(uint64_t onsetNs, uint64_t liftNs, uint16_t minForce = 1u) const {
++        Report closest = {0, 0};
++        uint64_t best = pressureStartWaitNs + pressureLeadNs + 1ull;
++        uint64_t latestZeroBeforeOnset = liftNs;
++        const uint16_t floor = minForce ? minForce : 1u;
++        for (unsigned i = 0; i < count; ++i) {
++            const Report &r = reports[(next + capacity - 1u - i) % capacity];
++            if (r.ns <= liftNs || (r.ns < onsetNs && onsetNs - r.ns > pressureLeadNs)) break;
++            if (r.ns > onsetNs && r.ns - onsetNs > pressureStartWaitNs) continue;
++            if (r.force < floor) {
++                if (r.ns <= onsetNs && r.ns > latestZeroBeforeOnset) latestZeroBeforeOnset = r.ns;
++                continue;
++            }
++            if (r.ns <= latestZeroBeforeOnset) break;
++            const uint64_t distance = r.ns >= onsetNs ? r.ns - onsetNs : onsetNs - r.ns;
++            if (distance < best) {
++                closest = r;
++                best = distance;
++            }
++        }
++        return closest;
++    }
++
++    bool confirmedLift(uint64_t nowNs, uint64_t *liftNsOut = nullptr) const {
++        if (!count) return false;
++        const Report &latest = reports[(next + capacity - 1u) % capacity];
++        if (latest.force || !latest.ns || nowNs < latest.ns || nowNs - latest.ns < liftConfirmNs) return false;
++        if (liftNsOut) *liftNsOut = latest.ns;
++        return true;
++    }
++};
++
++// Adapts held-contact BLE expiry between 240 ms (low-latency BLE active) and
++// 500 ms (slow-batch fallback) based on observed positive inter-report spacing.
++struct BleCadence {
++    uint64_t lastSampleNs = 0;
++    unsigned fastStreak = 0;
++    uint64_t maxAgeNs = pressureSlowMaxAgeNs;
++
++    void reset() {
++        lastSampleNs = 0;
++        fastStreak = 0;
++        maxAgeNs = pressureSlowMaxAgeNs;
++    }
++
++    void observe(uint64_t sampleNs, bool positive) {
++        if (!sampleNs || sampleNs == lastSampleNs) return;
++        if (positive && lastSampleNs && sampleNs > lastSampleNs) {
++            const uint64_t gap = sampleNs - lastSampleNs;
++            if (gap < pressureFastGapNs) {
++                if (fastStreak < 8u) ++fastStreak;
++                if (fastStreak >= 3u) maxAgeNs = pressureFastMaxAgeNs;
++            } else if (gap >= pressureSlowGapNs) {
++                fastStreak = 0;
++                maxAgeNs = pressureSlowMaxAgeNs;
++            }
++        }
++        lastSampleNs = sampleNs;
++    }
++};
++
++enum class Action : uint8_t {
++    None = 0,
++    Emit = 1,
++    ReleaseRange = 2,
++};
++
++struct Output {
++    Action action = Action::None;
++    int x = 0;
++    int y = 0;
++    int tx = 0;
++    int ty = 0;
++    unsigned pressure = 0;
++    bool inRange = false;
++    bool tipDown = false;
++    bool lifting = false;
++};
++
++struct Config {
++    uint32_t tipDownThresh = 180u;      // BLE raw onset threshold (filters 1..164 hover noise)
++    uint32_t tipUpThresh = 80u;         // BLE raw release hysteresis (clamped <= tipDownThresh)
++    uint32_t bleStaleMs = 360u;         // Held-contact BLE stale window ms (covers 3x105ms BLE gaps)
++    uint32_t tapSlopRaw = 90u;          // Click-anchor deadzone in 0.1-px units (90 = 9px = 4.5pt; 0=off)
++    uint32_t tipStrengthMin = 700u;     // 240 Hz capacitive contact floor (hover 200..585 vs glass 1032..1291)
++    uint32_t liftStrengthDropPct = 55u; // 2-frame (8.3ms) fast-lift % of peak contact strength (0=off)
++    uint32_t preAnchorStr = 850u;       // Capacitive glass-contact pre-anchor floor (0=off; bridges BLE lag)
++    uint32_t filtMinMHz = 2500u;        // Pure-integer One-Euro min cutoff in mHz (2.5 Hz; 0=off)
++    uint32_t filtBeta = 150u;           // Pure-integer One-Euro velocity slope (+1.5 Hz per 50 pt/s)
++
++    uint32_t effectiveTipDown() const {
++        return tipDownThresh > pressureMax ? pressureMax : tipDownThresh;
++    }
++
++    uint32_t effectiveTipUp() const {
++        const uint32_t td = effectiveTipDown();
++        const uint32_t tu = tipUpThresh > pressureMax ? pressureMax : tipUpThresh;
++        return tu > td ? td : tu;
++    }
++
++    uint64_t effectiveBleStaleNs() const {
++        uint32_t ms = bleStaleMs;
++        if (ms < 40u) ms = 40u;
++        if (ms > 1000u) ms = 1000u;
++        return static_cast<uint64_t>(ms) * 1000000ull;
++    }
++};
++
++struct StrokeState {
++    bool inRange = false;
++    bool tipDown = false;
++    bool edgeStarted = false;
++    bool dragLatched = false;
++    bool filterValid = false;
++    bool preAnchorActive = false;
++    unsigned hoverMisses = 0;
++    uint64_t lastCoordNs = 0;
++    uint64_t lastFilterNs = 0;
++    uint64_t preAnchorNs = 0;
++    uint64_t lastBleTsNs = 0;
++    uint64_t lastPositiveBleNs = 0;
++    uint64_t lastZeroBleNs = 0;
++    uint64_t liftNs = 0;
++    int lastX = 0, lastY = 0, lastTx = 0, lastTy = 0;
++    int lastContactX = 0, lastContactY = 0, lastContactTx = 0, lastContactTy = 0;
++    int anchorX = 0, anchorY = 0;
++    int preAnchorX = 0, preAnchorY = 0;
++    int preAnchorPeakStr = 0;
++    int contactPeakStrength = 0;
++    unsigned lowStrengthStreak = 0;
++    int64_t filtX_q8 = 0, filtY_q8 = 0;
++    int64_t dxFilt_q8 = 0, dyFilt_q8 = 0;
++    PressureHistory history;
++    BleCadence cadence;
++
++    void clearFilter() {
++        filterValid = false;
++        lastFilterNs = 0;
++        filtX_q8 = 0;
++        filtY_q8 = 0;
++        dxFilt_q8 = 0;
++        dyFilt_q8 = 0;
++    }
++
++    void clearPreAnchor() {
++        preAnchorActive = false;
++        preAnchorNs = 0;
++        preAnchorX = 0;
++        preAnchorY = 0;
++        preAnchorPeakStr = 0;
++    }
++
++    // Pure-integer Q8/Q16 One-Euro adaptive filter (-mgeneral-regs-only safe).
++    void filterCoord(uint64_t nowNs, int rawX, int rawY, const Config &cfg, int &outX, int &outY) {
++        const int cx = clampCoord(rawX, 0, rawLongMax);
++        const int cy = clampCoord(rawY, 0, rawShortMax);
++        const int64_t xq = static_cast<int64_t>(cx) << 8;
++        const int64_t yq = static_cast<int64_t>(cy) << 8;
++
++        const bool resetNeeded = !inRange || !filterValid || nowNs <= lastFilterNs ||
++                                 (nowNs - lastFilterNs) > filterResetGapNs;
++        if (resetNeeded || cfg.filtMinMHz == 0u) {
++            filtX_q8 = xq;
++            filtY_q8 = yq;
++            dxFilt_q8 = 0;
++            dyFilt_q8 = 0;
++            filterValid = true;
++            lastFilterNs = nowNs;
++            outX = cx;
++            outY = cy;
++            return;
++        }
++
++        uint64_t dtUs = (nowNs - lastFilterNs) / 1000ull;
++        if (dtUs < 1000ull) dtUs = 1000ull;
++        if (dtUs > 50000ull) dtUs = 50000ull;
++        lastFilterNs = nowNs;
++
++        const int64_t dx_q8 = ((xq - filtX_q8) * 1000000LL) / static_cast<int64_t>(dtUs);
++        const int64_t dy_q8 = ((yq - filtY_q8) * 1000000LL) / static_cast<int64_t>(dtUs);
++
++        // Derivative low-pass at dCutoff = 1.0 Hz (1000 mHz)
++        const uint64_t ad = oneEuroAlphaQ16(1000ull, dtUs);
++        dxFilt_q8 += divQ16Round((dx_q8 - dxFilt_q8) * static_cast<int64_t>(ad));
++        dyFilt_q8 += divQ16Round((dy_q8 - dyFilt_q8) * static_cast<int64_t>(ad));
++
++        // Octagonal speed estimate (within 4% of Euclidean, zero sqrt)
++        const uint64_t ax = static_cast<uint64_t>(dxFilt_q8 < 0 ? -dxFilt_q8 : dxFilt_q8) >> 8;
++        const uint64_t ay = static_cast<uint64_t>(dyFilt_q8 < 0 ? -dyFilt_q8 : dyFilt_q8) >> 8;
++        uint64_t speedRawPerSec = ax > ay ? (ax + (ay >> 1)) : (ay + (ax >> 1));
++        if (speedRawPerSec > 2000000ull) speedRawPerSec = 2000000ull;
++
++        const uint64_t beta = cfg.filtBeta > 10000u ? 10000ull : static_cast<uint64_t>(cfg.filtBeta);
++        const uint64_t minMHz = cfg.filtMinMHz > 50000u ? 50000ull : static_cast<uint64_t>(cfg.filtMinMHz);
++        uint64_t fcMHz = minMHz + (speedRawPerSec * beta) / 100ull;
++        if (fcMHz > 250000ull) fcMHz = 250000ull;
++
++        const uint64_t a = oneEuroAlphaQ16(fcMHz, dtUs);
++        filtX_q8 += divQ16Round((xq - filtX_q8) * static_cast<int64_t>(a));
++        filtY_q8 += divQ16Round((yq - filtY_q8) * static_cast<int64_t>(a));
++
++        outX = clampCoord(static_cast<int>((filtX_q8 + 128LL) >> 8), 0, rawLongMax);
++        outY = clampCoord(static_cast<int>((filtY_q8 + 128LL) >> 8), 0, rawShortMax);
++    }
++
++    void stampLift(uint64_t nowNs) {
++        if (nowNs > liftNs) liftNs = nowNs;
++        if (lastCoordNs > liftNs) liftNs = lastCoordNs;
++        if (lastBleTsNs > liftNs) liftNs = lastBleTsNs;
++    }
++
++    void recordBle(uint32_t rawPressure, uint64_t bleTsNs, bool bleConnected,
++                   const Config &cfg = Config{}) {
++        if (!bleConnected || !bleTsNs) return;
++        const uint16_t clamped = static_cast<uint16_t>(rawPressure > pressureMax ? pressureMax : rawPressure);
++        const uint32_t tu = cfg.effectiveTipUp();
++        const uint32_t holdMin = tu ? tu : 1u;
++        if (bleTsNs != lastBleTsNs) {
++            const bool belowRelease = (clamped == 0u || clamped < holdMin);
++            history.append(bleTsNs, belowRelease ? 0u : clamped);
++            cadence.observe(bleTsNs, !belowRelease);
++            lastBleTsNs = bleTsNs;
++            if (!belowRelease) {
++                if (bleTsNs > lastPositiveBleNs) lastPositiveBleNs = bleTsNs;
++            } else {
++                if (bleTsNs > lastZeroBleNs) lastZeroBleNs = bleTsNs;
++            }
++        }
++    }
++
++    unsigned resolvePressure(uint64_t nowNs, uint32_t rawPressure, uint64_t bleTsNs,
++                             bool bleConnected, const Config &cfg = Config{}) const {
++        if (!bleConnected || !bleTsNs || nowNs < bleTsNs) return 0;
++        const uint32_t clamped = rawPressure > pressureMax ? pressureMax : rawPressure;
++        if (!clamped) return 0;
++        if (lastZeroBleNs && bleTsNs <= lastZeroBleNs) return 0;
++        const uint64_t age = nowNs - bleTsNs;
++        const uint64_t staleNs = cfg.effectiveBleStaleNs();
++        if (tipDown) {
++            const uint32_t tu = cfg.effectiveTipUp();
++            const uint32_t holdMin = tu ? tu : 1u;
++            if (clamped < holdMin) return 0;
++            return age < staleNs ? clamped : 0;
++        }
++        if (liftNs && bleTsNs <= liftNs) return 0;
++        const uint32_t td = cfg.effectiveTipDown();
++        const uint32_t onsetMin = td ? td : 1u;
++        if (clamped < onsetMin) return 0;
++        const uint64_t onsetLimit = staleNs < pressureInputMaxAgeNs
++            ? staleNs
++            : pressureInputMaxAgeNs;
++        return age < onsetLimit ? clamped : 0;
++    }
++
++    bool bleContactFresh(uint64_t nowNs) const {
++        return lastPositiveBleNs && nowNs >= lastPositiveBleNs &&
++               nowNs - lastPositiveBleNs < contactEvidenceAgeNs &&
++               (!lastZeroBleNs || lastPositiveBleNs > lastZeroBleNs);
++    }
++
++    Output onFrame(uint64_t nowNs, int x, int y, int tx, int ty,
++                   uint32_t blePressure, uint64_t bleTsNs, bool bleConnected,
++                   int tipStrength = 0, const Config &cfg = Config{}) {
++        int fx = 0, fy = 0;
++        filterCoord(nowNs, x, y, cfg, fx, fy);
++
++        recordBle(blePressure, bleTsNs, bleConnected, cfg);
++        unsigned pressure = resolvePressure(nowNs, blePressure, bleTsNs, bleConnected, cfg);
++        const uint32_t td = cfg.effectiveTipDown();
++        const uint16_t onsetMin = static_cast<uint16_t>(td ? td : 1u);
++        if (!tipDown && !pressure && bleConnected) {
++            const auto onset = history.forOnset(nowNs, liftNs, onsetMin);
++            if (onset.force >= onsetMin && (!lastZeroBleNs || onset.ns > lastZeroBleNs)) {
++                pressure = onset.force;
++            }
++        }
++
++        // Capacitive glass-contact pre-anchor (bridges 0..105 ms BLE arrival lag).
++        if (!tipDown) {
++            if (cfg.preAnchorStr == 0u ||
++                (preAnchorActive && (nowNs < preAnchorNs || nowNs - preAnchorNs > preAnchorWindowNs))) {
++                clearPreAnchor();
++            }
++            if (cfg.preAnchorStr > 0u && static_cast<int64_t>(tipStrength) >= static_cast<int64_t>(cfg.preAnchorStr)) {
++                if (!preAnchorActive) {
++                    preAnchorActive = true;
++                    preAnchorNs = nowNs;
++                    preAnchorX = fx;
++                    preAnchorY = fy;
++                    preAnchorPeakStr = tipStrength;
++                } else {
++                    if (tipStrength > preAnchorPeakStr) preAnchorPeakStr = tipStrength;
++                    const int64_t pdx = static_cast<int64_t>(fx) - static_cast<int64_t>(preAnchorX);
++                    const int64_t pdy = static_cast<int64_t>(fy) - static_cast<int64_t>(preAnchorY);
++                    const int64_t plim = static_cast<int64_t>(cfg.tapSlopRaw);
++                    if (plim > 0 && pdx * pdx + pdy * pdy >= plim * plim) {
++                        // Intentional fast swipe already moving before BLE arrives: slide anchor.
++                        preAnchorX = fx;
++                        preAnchorY = fy;
++                        preAnchorNs = nowNs;
++                    }
++                }
++            }
++        }
++
++        // 240 Hz capacitive contact floor at onset (with pre-anchor memory for late-arriving BLE).
++        bool lateBleOnset = false;
++        if (!tipDown && pressure > 0u && cfg.tipStrengthMin > 0u) {
++            const int64_t strMin = static_cast<int64_t>(cfg.tipStrengthMin);
++            const bool curOk = static_cast<int64_t>(tipStrength) >= strMin;
++            const bool preOk = preAnchorActive && static_cast<int64_t>(preAnchorPeakStr) >= strMin;
++            if (!curOk && !preOk) {
++                pressure = 0u;
++            } else if (!curOk && preOk) {
++                lateBleOnset = true;
++            }
++        }
++
++        // Track contact peak strength & 2-frame fast-lift on capacitive plunge.
++        if (tipDown && pressure > 0u) {
++            if (tipStrength > contactPeakStrength) contactPeakStrength = tipStrength;
++            if (cfg.liftStrengthDropPct > 0u && contactPeakStrength > 0) {
++                const int64_t lhs = static_cast<int64_t>(tipStrength) * 100LL;
++                const int64_t rhs = static_cast<int64_t>(contactPeakStrength) *
++                                    static_cast<int64_t>(cfg.liftStrengthDropPct);
++                if (lhs < rhs) {
++                    ++lowStrengthStreak;
++                } else {
++                    lowStrengthStreak = 0u;
++                }
++                if (lowStrengthStreak >= 2u) {
++                    pressure = 0u;
++                }
++            } else {
++                lowStrengthStreak = 0u;
++            }
++        }
++
++        const bool nextTipDown = pressure > 0;
++        const bool lifting = tipDown && !nextTipDown;
++        Output out = {};
++        out.action = Action::Emit;
++        out.inRange = true;
++        out.tipDown = nextTipDown;
++        out.lifting = lifting;
++        out.pressure = pressure;
++
++        if (lifting) {
++            const int liftX = dragLatched ? anchorX : lastContactX;
++            const int liftY = dragLatched ? anchorY : lastContactY;
++            out.x = liftX;
++            out.y = liftY;
++            out.tx = lastContactTx;
++            out.ty = lastContactTy;
++            stampLift(nowNs);
++            tipDown = false;
++            edgeStarted = false;
++            dragLatched = false;
++            contactPeakStrength = 0;
++            lowStrengthStreak = 0u;
++            clearPreAnchor();
++            lastX = liftX;
++            lastY = liftY;
++            lastTx = lastContactTx;
++            lastTy = lastContactTy;
++        } else if (nextTipDown) {
++            if (!tipDown) {
++                const int landX = preAnchorActive ? preAnchorX : fx;
++                const int landY = preAnchorActive ? preAnchorY : fy;
++                const int landPeak = preAnchorActive
++                    ? (tipStrength > preAnchorPeakStr ? tipStrength : preAnchorPeakStr)
++                    : (tipStrength > 0 ? tipStrength : 0);
++                edgeStarted = atRawPanelEdge(landX, landY);
++                anchorX = landX;
++                anchorY = landY;
++                dragLatched = (cfg.tapSlopRaw > 0u);
++                contactPeakStrength = landPeak > 0 ? landPeak : 0;
++                // If nib is already lifting as late BLE arrived, arm streak=1 so the very
++                // next weak frame emits a crisp 0.0 pt lift instead of sticking down.
++                lowStrengthStreak = lateBleOnset ? 1u : 0u;
++                clearPreAnchor();
++            } else if (dragLatched) {
++                const int64_t dx = static_cast<int64_t>(fx) - static_cast<int64_t>(anchorX);
++                const int64_t dy = static_cast<int64_t>(fy) - static_cast<int64_t>(anchorY);
++                const int64_t lim = static_cast<int64_t>(cfg.tapSlopRaw);
++                if (lim <= 0 || dx * dx + dy * dy >= lim * lim) {
++                    dragLatched = false;
++                }
++            }
++            const int emitX = dragLatched ? anchorX : fx;
++            const int emitY = dragLatched ? anchorY : fy;
++            tipDown = true;
++            lastContactX = emitX;
++            lastContactY = emitY;
++            lastContactTx = tx;
++            lastContactTy = ty;
++            out.x = emitX;
++            out.y = emitY;
++            out.tx = tx;
++            out.ty = ty;
++            lastX = emitX;
++            lastY = emitY;
++            lastTx = tx;
++            lastTy = ty;
++        } else {
++            int emitX = fx;
++            int emitY = fy;
++            if (preAnchorActive && cfg.tapSlopRaw > 0u) {
++                const int64_t pdx = static_cast<int64_t>(fx) - static_cast<int64_t>(preAnchorX);
++                const int64_t pdy = static_cast<int64_t>(fy) - static_cast<int64_t>(preAnchorY);
++                const int64_t plim = static_cast<int64_t>(cfg.tapSlopRaw);
++                if (pdx * pdx + pdy * pdy < plim * plim) {
++                    emitX = preAnchorX;
++                    emitY = preAnchorY;
++                }
++            }
++            out.x = emitX;
++            out.y = emitY;
++            out.tx = tx;
++            out.ty = ty;
++            lastX = emitX;
++            lastY = emitY;
++            lastTx = tx;
++            lastTy = ty;
++        }
++        inRange = true;
++        lastCoordNs = nowNs;
++        hoverMisses = 0;
++        return out;
++    }
++
++    Output handleAbsence(uint64_t nowNs, uint32_t blePressure, uint64_t bleTsNs,
++                         bool bleConnected, bool countHoverMiss,
++                         const Config &cfg = Config{}) {
++        if (!inRange) return {};
++        recordBle(blePressure, bleTsNs, bleConnected, cfg);
++        const uint64_t coordAge = nowNs >= lastCoordNs ? nowNs - lastCoordNs : 0;
++
++        if (!tipDown) {
++            if (countHoverMiss) ++hoverMisses;
++            if ((countHoverMiss && hoverMisses >= hoverMissLimit) || coordAge >= hoverPositionAgeNs) {
++                return releaseRange(nowNs);
++            }
++            return {};
++        }
++
++        const unsigned pressure = resolvePressure(nowNs, blePressure, bleTsNs, bleConnected, cfg);
++        if (!pressure) {
++            const int liftX = dragLatched ? anchorX : lastContactX;
++            const int liftY = dragLatched ? anchorY : lastContactY;
++            stampLift(nowNs);
++            tipDown = false;
++            edgeStarted = false;
++            dragLatched = false;
++            contactPeakStrength = 0;
++            lowStrengthStreak = 0u;
++            clearPreAnchor();
++            lastX = liftX;
++            lastY = liftY;
++            lastTx = lastContactTx;
++            lastTy = lastContactTy;
++            if (countHoverMiss) ++hoverMisses;
++            if (coordAge >= hoverPositionAgeNs || (countHoverMiss && hoverMisses >= hoverMissLimit)) {
++                Output out = releaseRange(nowNs);
++                out.x = liftX;
++                out.y = liftY;
++                out.lifting = true;
++                return out;
++            }
++            Output out = {};
++            out.action = Action::Emit;
++            out.x = liftX;
++            out.y = liftY;
++            out.tx = lastContactTx;
++            out.ty = lastContactTy;
++            out.pressure = 0;
++            out.inRange = true;
++            out.tipDown = false;
++            out.lifting = true;
++            return out;
++        }
++
++        const bool atEdge = edgeStarted || atRawPanelEdge(lastContactX, lastContactY);
++        const uint64_t limit = positionAgeLimit(true, bleContactFresh(nowNs), atEdge);
++        if (coordAge >= limit) return releaseRange(nowNs);
++        return {};
++    }
++
++    Output onMissedFrame(uint64_t nowNs, uint32_t blePressure, uint64_t bleTsNs,
++                         bool bleConnected, const Config &cfg = Config{}) {
++        return handleAbsence(nowNs, blePressure, bleTsNs, bleConnected, true, cfg);
++    }
++
++    Output onTimeoutTick(uint64_t nowNs, uint32_t blePressure, uint64_t bleTsNs,
++                         bool bleConnected, const Config &cfg = Config{}) {
++        return handleAbsence(nowNs, blePressure, bleTsNs, bleConnected, false, cfg);
++    }
++
++    uint64_t nextWaitNs(uint64_t nowNs) const {
++        if (!inRange) return 0;
++        const bool atEdge = edgeStarted || atRawPanelEdge(lastContactX, lastContactY);
++        const uint64_t limit = positionAgeLimit(tipDown, bleContactFresh(nowNs), atEdge);
++        const uint64_t elapsed = nowNs >= lastCoordNs ? nowNs - lastCoordNs : 0;
++        const uint64_t remaining = elapsed >= limit ? 1000000ull : (limit - elapsed);
++        if (!tipDown) return remaining;
++        return remaining < pressedWakePollNs ? remaining : pressedWakePollNs;
++    }
++
++    Output releaseRange(uint64_t nowNs = 0ull) {
++        if (!inRange) return {};
++        Output out = {};
++        out.action = Action::ReleaseRange;
++        out.x = tipDown ? (dragLatched ? anchorX : lastContactX) : lastX;
++        out.y = tipDown ? (dragLatched ? anchorY : lastContactY) : lastY;
++        out.tx = 0;
++        out.ty = 0;
++        out.pressure = 0;
++        out.inRange = false;
++        out.tipDown = false;
++        out.lifting = tipDown;
++        stampLift(nowNs);
++        inRange = false;
++        tipDown = false;
++        edgeStarted = false;
++        dragLatched = false;
++        contactPeakStrength = 0;
++        lowStrengthStreak = 0u;
++        hoverMisses = 0;
++        clearFilter();
++        clearPreAnchor();
++        return out;
++    }
++
++    void resetAll() {
++        inRange = false;
++        tipDown = false;
++        edgeStarted = false;
++        dragLatched = false;
++        hoverMisses = 0;
++        lastCoordNs = 0;
++        lastBleTsNs = 0;
++        lastPositiveBleNs = 0;
++        lastZeroBleNs = 0;
++        liftNs = 0;
++        anchorX = 0;
++        anchorY = 0;
++        contactPeakStrength = 0;
++        lowStrengthStreak = 0u;
++        clearFilter();
++        clearPreAnchor();
++        history.reset();
++        cadence.reset();
++    }
++};
++
++} // namespace penStroke
++
++#endif
+diff --git a/package/TouchProbe.cpp b/package/TouchProbe.cpp
+index 154fc92..3d4bf54 100644
+--- a/package/TouchProbe.cpp
++++ b/package/TouchProbe.cpp
+@@ -21,6 +21,17 @@
+ #include "AppsSmmuLock.h"
+ #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+ #include <IOKit/pwr_mgt/RootDomain.h>
++#include "TouchPen.h"
++#include "TouchPenStroke.h"
++#include "../drivers/ShengHidInput/PenBlePressure.h"
++extern "C" {
++bool native_hid_pen_report(int x,int y,unsigned pressure,unsigned flags,int tx,int ty) __attribute__((weak_import));
++int sheng_pen_hid_report(int x,int y,unsigned pressure,unsigned flags,int tx,int ty) __attribute__((weak_import));
++int sheng_pen_hid_active(void) __attribute__((weak_import));
++uint32_t sheng_pen_hid_event_count(void) __attribute__((weak_import));
++bool native_hid_pen_ble_sample(uint32_t *pressure,uint64_t *pressureTime,uint32_t *buttons) __attribute__((weak_import));
++void native_hid_pen_ble_diag(struct ShengPenBleDiag *out) __attribute__((weak_import));
++}
+ #endif
+ extern "C" {
+ #include "GeniSpi.h"
+@@ -703,6 +714,70 @@ static void touchIrq(void *) {
+ }
+ // Display standby TDDI guard: non-blocking signal from ShengDisplayStandby after 0x11 -> 0x29 wake.
+ extern "C" { volatile uint32_t native_touch_wake_diag[6]; }
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++extern "C" {
++volatile uint32_t sheng_pen_tip_down = 180u;
++volatile uint32_t sheng_pen_tip_up = 80u;
++volatile uint32_t sheng_pen_ble_stale_ms = 360u;
++volatile uint32_t sheng_pen_tap_slop = 90u;
++volatile uint32_t sheng_pen_str_min = 700u;
++volatile uint32_t sheng_pen_lift_drop = 55u;
++volatile uint32_t sheng_pen_pscale = 1u;
++volatile uint32_t sheng_pen_tilt_scale = 2u;
++volatile uint32_t sheng_pen_pmax = 4095u;
++volatile uint32_t sheng_pen_barrel_btns = 0u;
++volatile uint32_t sheng_pen_hover_move = 0u;
++volatile uint32_t sheng_pen_pre_anchor_str = 850u;
++volatile uint32_t sheng_pen_filt_min_mhz = 2500u;
++volatile uint32_t sheng_pen_filt_beta = 150u;
++}
++namespace {
++struct PenDiagState {
++    volatile uint32_t mode, initMode, model, frames1d, decoded, inRange, contact, palmDrop;
++    volatile int32_t cmdRc, tipX, tipY, tiltX, tiltY, tipStr, tipStrPeak;
++} gPenDiag;
++static inline uint64_t penTicksToNs(uint64_t ticks) {
++    uint64_t ns = 0;
++    if (ticks) absolutetime_to_nanoseconds(ticks, &ns);
++    return ns;
++}
++}
++extern "C" size_t sheng_pen_diag_format(char *buf, size_t cap) {
++    if (!buf || !cap) return 0;
++    const uint32_t mode = __atomic_load_n(&gPenDiag.mode, __ATOMIC_RELAXED);
++    if (!mode) { buf[0] = '\0'; return 0; }
++    ShengPenBleDiag ble = {};
++    if (&native_hid_pen_ble_diag) native_hid_pen_ble_diag(&ble);
++    const uint32_t svcOn = (&sheng_pen_hid_active && sheng_pen_hid_active()) ? 1u : 0u;
++    const uint32_t svcEv = &sheng_pen_hid_event_count ? sheng_pen_hid_event_count() : 0u;
++    int n = snprintf(buf, cap,
++        "mode=%u init=%u m=%u cmd=%d svc=%u ev=%u f1d=%u dec=%u rng=%u tip=%u xy=%d,%d tilt=%d,%d palm=%u "
++        "ble=%u/%u r5=%u len=%u raw=%u r2=%u r2len=%u key=0x%x p=%u pmax=%u dt=%ums "
++        "str=%d/%d r5hex=%02x%02x%02x%02x%02x%02x%02x%02x",
++        mode,
++        __atomic_load_n(&gPenDiag.initMode, __ATOMIC_RELAXED),
++        __atomic_load_n(&gPenDiag.model, __ATOMIC_RELAXED),
++        __atomic_load_n(&gPenDiag.cmdRc, __ATOMIC_RELAXED),
++        svcOn, svcEv,
++        __atomic_load_n(&gPenDiag.frames1d, __ATOMIC_RELAXED),
++        __atomic_load_n(&gPenDiag.decoded, __ATOMIC_RELAXED),
++        __atomic_load_n(&gPenDiag.inRange, __ATOMIC_RELAXED),
++        __atomic_load_n(&gPenDiag.contact, __ATOMIC_RELAXED),
++        __atomic_load_n(&gPenDiag.tipX, __ATOMIC_RELAXED),
++        __atomic_load_n(&gPenDiag.tipY, __ATOMIC_RELAXED),
++        __atomic_load_n(&gPenDiag.tiltX, __ATOMIC_RELAXED),
++        __atomic_load_n(&gPenDiag.tiltY, __ATOMIC_RELAXED),
++        __atomic_load_n(&gPenDiag.palmDrop, __ATOMIC_RELAXED),
++        ble.seen, ble.attached, ble.r5Count, ble.r5Len, ble.r5LastRaw,
++        ble.r2Count, ble.r2Len, ble.lastKey, ble.pressure, ble.pMax, ble.bleDtMs,
++        __atomic_load_n(&gPenDiag.tipStr, __ATOMIC_RELAXED),
++        __atomic_load_n(&gPenDiag.tipStrPeak, __ATOMIC_RELAXED),
++        ble.r5Sample[0], ble.r5Sample[1], ble.r5Sample[2], ble.r5Sample[3],
++        ble.r5Sample[4], ble.r5Sample[5], ble.r5Sample[6], ble.r5Sample[7]);
++    if (n <= 0) { buf[0] = '\0'; return 0; }
++    return (size_t)n < cap ? (size_t)n : cap - 1u;
++}
++#endif
+ extern "C" void sheng_touch_post_display_wake(void) {
+     queueTouchWork(TouchDisplayWake);
+ }
+@@ -858,13 +933,33 @@ static void touchThread(void *, wait_result_t) {
+         r = nvt_download_firmware(&s->chip, &fw);
+         if (r) {fail(9, r); rows(*s); break;}
+         mark(*s, 10);
++        unsigned penMode = 0, penInit = 0, penModel = 1;
++        (void)penModel;
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++        PE_parse_boot_argn("touch-pen", &penMode, sizeof penMode);
++        if (penMode > 6u) penMode = 0u;
++        PE_parse_boot_argn("touch-pen-init", &penInit, sizeof penInit);
++        if (penInit > 1u) penInit = 0u;
++        PE_parse_boot_argn("touch-pen-model", &penModel, sizeof penModel);
++        if (penModel == 0u || penModel > 255u) penModel = 1u;
++        __atomic_store_n(&gPenDiag.mode, penMode, __ATOMIC_RELEASE);
++        __atomic_store_n(&gPenDiag.initMode, penInit, __ATOMIC_RELEASE);
++        __atomic_store_n(&gPenDiag.model, penModel, __ATOMIC_RELEASE);
++#endif
+         struct nvt_fw_info info;
+-        r = nvt_start_scanning(&s->chip, &info);
++        r = nvt_start_scanning_ex(&s->chip, &info, (penMode == 0u || penInit == 1u) ? 1 : 0);
+         s->vals[18] = info.fw_ver;
+         s->vals[19] = info.pid;
+         s->vals[20] = info.x_num;
+         s->vals[21] = info.y_num;
+         if (r && r != NVT_ERR_FW) {fail(10, r); rows(*s); break;}
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++        if (penMode != 0u) {
++            const int prc = nvt_set_pen_mode(&s->chip, static_cast<uint8_t>(penModel));
++            __atomic_store_n(&gPenDiag.cmdRc, prc, __ATOMIC_RELEASE);
++            IOLog("[sheng-pen] init mode=%u init=%u model=%u rc=%d\n", penMode, penInit, penModel, prc);
++        }
++#endif
+         s->core = static_cast<struct nvt_touch_core *>(IOMalloc(sizeof *s->core));
+         if (!s->core) {fail(11, -12); break;}
+         nvt_touch_reset(s->core);
+@@ -899,14 +994,73 @@ static void touchThread(void *, wait_result_t) {
+         constexpr bool highResponse = false;
+ #endif
+         if (!armTouchIrq(*s)) {fail(11, -6); break;}
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++        bool penStream = false;
++        penStroke::StrokeState penStrokeState = {};
++        shengPen::PalmCooldown penPalmCooldown = {};
++        uint64_t lastPenPollNs = 0;
++        unsigned penIdleBleDiv = 0;
++        const auto dispatchPenReport = [&](int x, int y, unsigned pressure, unsigned flags, int tx, int ty) -> bool {
++            if (penMode >= 4u) return &sheng_pen_hid_report && sheng_pen_hid_report(x, y, pressure, flags, tx, ty) != 0;
++            return &native_hid_pen_report && native_hid_pen_report(x, y, pressure, flags, tx, ty);
++        };
++        const auto samplePenBle = [&](uint32_t &outP, uint64_t &outNs, uint32_t &outBtns, bool &outConn) {
++            uint32_t bp = 0, bb = 0;
++            uint64_t bticks = 0;
++            outConn = &native_hid_pen_ble_sample && native_hid_pen_ble_sample(&bp, &bticks, &bb);
++            outP = outConn ? bp : 0u;
++            outBtns = outConn ? bb : 0u;
++            outNs = outConn ? penTicksToNs(bticks) : 0ull;
++        };
++        const auto emitPenOutput = [&](const penStroke::Output &out, uint32_t btns, bool wasInRange) {
++            if (out.action == penStroke::Action::ReleaseRange) {
++                (void)dispatchPenReport(out.x, out.y, 0u, 0u, 0, 0);
++                __atomic_store_n(&gPenDiag.inRange, 0u, __ATOMIC_RELAXED);
++                __atomic_store_n(&gPenDiag.contact, 0u, __ATOMIC_RELAXED);
++            } else if (out.action == penStroke::Action::Emit) {
++                const unsigned flags = (out.inRange ? shengPen::inRange : 0u) |
++                    (out.tipDown ? shengPen::tip : 0u) | ((btns & 3u) << 2);
++                __atomic_store_n(&gPenDiag.inRange, out.inRange ? 1u : 0u, __ATOMIC_RELAXED);
++                __atomic_store_n(&gPenDiag.contact, out.tipDown ? 1u : 0u, __ATOMIC_RELAXED);
++                __atomic_store_n(&gPenDiag.tipX, out.x, __ATOMIC_RELAXED);
++                __atomic_store_n(&gPenDiag.tipY, out.y, __ATOMIC_RELAXED);
++                __atomic_store_n(&gPenDiag.tiltX, out.tx, __ATOMIC_RELAXED);
++                __atomic_store_n(&gPenDiag.tiltY, out.ty, __ATOMIC_RELAXED);
++                const bool sent = dispatchPenReport(out.x, out.y, out.pressure, flags, out.tx, out.ty);
++                if (sent) touchTickleUserActivity();
++                if (!sent && !wasInRange) penStrokeState.inRange = false;
++            }
++        };
++        const auto loadPenStrokeConfig = [&]() -> penStroke::Config {
++            penStroke::Config cfg = {};
++            cfg.tipDownThresh = __atomic_load_n(&sheng_pen_tip_down, __ATOMIC_RELAXED);
++            cfg.tipUpThresh = __atomic_load_n(&sheng_pen_tip_up, __ATOMIC_RELAXED);
++            cfg.bleStaleMs = __atomic_load_n(&sheng_pen_ble_stale_ms, __ATOMIC_RELAXED);
++            cfg.tapSlopRaw = __atomic_load_n(&sheng_pen_tap_slop, __ATOMIC_RELAXED);
++            cfg.tipStrengthMin = __atomic_load_n(&sheng_pen_str_min, __ATOMIC_RELAXED);
++            cfg.liftStrengthDropPct = __atomic_load_n(&sheng_pen_lift_drop, __ATOMIC_RELAXED);
++            cfg.preAnchorStr = __atomic_load_n(&sheng_pen_pre_anchor_str, __ATOMIC_RELAXED);
++            cfg.filtMinMHz = __atomic_load_n(&sheng_pen_filt_min_mhz, __ATOMIC_RELAXED);
++            cfg.filtBeta = __atomic_load_n(&sheng_pen_filt_beta, __ATOMIC_RELAXED);
++            return cfg;
++        };
++        const auto releasePen = [&](uint64_t nowNs) {
++            const auto out = penStrokeState.releaseRange(nowNs);
++            if (out.action == penStroke::Action::ReleaseRange) {
++                (void)dispatchPenReport(out.x, out.y, 0u, 0u, 0, 0);
++                __atomic_store_n(&gPenDiag.inRange, 0u, __ATOMIC_RELAXED);
++                __atomic_store_n(&gPenDiag.contact, 0u, __ATOMIC_RELAXED);
++            }
++        };
++#endif
+         int appliedCharger = -1;
+         int appliedResponse = -1;
+-        bool fingerModeConfirmed = false;
++        bool fingerModeConfirmed = (penMode != 0u);
+         unsigned busErrors = 0, badHeaders = 0, auxFrameRun = 0;
+         uint64_t lastAuxResetTicks = 0;
+         const auto syncModes = [&]() {
+             const bool resting = touchResting();
+-            if (!fingerModeConfirmed) {
++            if (penMode == 0u && !fingerModeConfirmed) {
+                 const int rc = nvt_set_custom_cmd(&s->chip, 0x04, 0x00);
+                 appliedCharger = appliedResponse = -1;
+                 if (rc) return rc;
+@@ -923,6 +1077,13 @@ static void touchThread(void *, wait_result_t) {
+             return rc;
+         };
+         const auto restoreScan = [&](bool reload) {
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++            if (penMode != 0u) {
++                if (penStrokeState.inRange) releasePen(penTicksToNs(mach_absolute_time()));
++                penStream = false;
++                penPalmCooldown.reset();
++            }
++#endif
+             if (hadContacts) {
+                 publish(0, kNoContacts);
+                 hadContacts = false;
+@@ -931,12 +1092,19 @@ static void touchThread(void *, wait_result_t) {
+             int rc = reload ? nvt_download_firmware(&s->chip, &fw) : 0;
+             if (!rc) {
+                 if (reload) native_touch_wake_diag[3] = native_touch_wake_diag[3] + 1;
+-                rc = nvt_start_scanning(&s->chip, &info);
++                rc = nvt_start_scanning_ex(&s->chip, &info, (penMode == 0u || penInit == 1u) ? 1 : 0);
+                 if (rc == NVT_ERR_FW) rc = 0;
+             }
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++            if (!rc && penMode != 0u) {
++                const int prc = nvt_set_pen_mode(&s->chip, static_cast<uint8_t>(penModel));
++                __atomic_store_n(&gPenDiag.cmdRc, prc, __ATOMIC_RELEASE);
++                IOLog("[sheng-pen] wake recovery mode=%u model=%u rc=%d\n", penMode, penModel, prc);
++            }
++#endif
+             lastCounter = 0xffffffffu;
+             busErrors = badHeaders = auxFrameRun = 0;
+-            fingerModeConfirmed = false;
++            fingerModeConfirmed = (penMode != 0u);
+             appliedCharger = appliedResponse = -1;
+             nvt_touch_reset(s->core);
+             touch_doze_contact(&doze, mach_absolute_time());
+@@ -948,14 +1116,47 @@ static void touchThread(void *, wait_result_t) {
+         rows(*s);
+         if (int rc = syncModes()) IOLog("sheng touch: scan setup rc=%d\n", rc);
+         for (;;) {
+-            // Pure IRQ wait: consume a pending event once; an IRQ arriving during SPI transfer
+-            // sets the bit for the next iteration. Zero polling.
++            // Pure IRQ wait when idle; deadline wait only while active stylus is in range.
+             if (!__atomic_load_n(&gTouchWork, __ATOMIC_ACQUIRE)) {
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++                if (penMode != 0u && penStrokeState.inRange) {
++                    const uint64_t nowTicks = mach_absolute_time();
++                    const uint64_t waitNs = penStrokeState.nextWaitNs(penTicksToNs(nowTicks));
++                    uint64_t waitTicks = 0;
++                    nanoseconds_to_absolutetime(waitNs ? waitNs : 1000000ull, &waitTicks);
++                    assert_wait_deadline((event_t)&gTouchWork, THREAD_UNINT, nowTicks + waitTicks);
++                } else
++#endif
+                 assert_wait((event_t)&gTouchWork, THREAD_UNINT);
+                 if (__atomic_load_n(&gTouchWork, __ATOMIC_ACQUIRE))
+                     clear_wait(current_thread(), THREAD_AWAKENED);
+                 else thread_block(THREAD_CONTINUE_NULL);
+             }
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++            if (penMode != 0u && penStrokeState.inRange) {
++                const uint64_t wakeNs = penTicksToNs(mach_absolute_time());
++                const uint64_t coordAge = wakeNs >= penStrokeState.lastCoordNs ? wakeNs - penStrokeState.lastCoordNs : 0;
++                const bool checkNow = penStrokeState.tipDown
++                    ? (coordAge >= penStroke::pressedWakePollNs &&
++                       (wakeNs < lastPenPollNs || wakeNs - lastPenPollNs >= 20000000ull))
++                    : (coordAge >= penStroke::hoverPositionAgeNs);
++                if (checkNow) {
++                    uint32_t bp = 0, bb = 0;
++                    uint64_t bns = 0;
++                    bool bconn = false;
++                    samplePenBle(bp, bns, bb, bconn);
++                    const uint64_t afterNs = penTicksToNs(mach_absolute_time());
++                    lastPenPollNs = afterNs;
++                    const penStroke::Config cfg = loadPenStrokeConfig();
++                    const auto out = penStrokeState.onTimeoutTick(afterNs, bp, bns, bconn, cfg);
++                    if (out.action == penStroke::Action::ReleaseRange) {
++                        penStream = false;
++                        penPalmCooldown.arm(afterNs);
++                    }
++                    emitPenOutput(out, bb, true);
++                }
++            }
++#endif
+             const uint32_t work = __atomic_exchange_n(&gTouchWork, 0u, __ATOMIC_ACQ_REL);
+             if (work & TouchDisplayWake) {
+                 native_touch_wake_diag[0] = native_touch_wake_diag[0] + 1;
+@@ -976,6 +1177,12 @@ static void touchThread(void *, wait_result_t) {
+             }
+             const auto lidAction = touch_lid_feed_step(&lidFeed, touchResting());
+             if (lidAction == TouchLidLift) {
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++                if (penMode != 0u) {
++                    if (penStrokeState.inRange) releasePen(penTicksToNs(mach_absolute_time()));
++                    penStream = false;
++                }
++#endif
+                 publish(0, kNoContacts);
+                 hadContacts = false;
+                 native_touch_contacts = 0;
+@@ -1020,14 +1227,14 @@ static void touchThread(void *, wait_result_t) {
+                 const unsigned peekType = nvt_peek_type(pk);
+                 const unsigned peekDataType = nvt_peek_data_type(pk);
+                 native_touch_doze[3] = peekType;
+-                if (lidFeed.lifted || peekDataType == NVT_DATA_TYPE_AUX) {
++                if (lidFeed.lifted || (peekDataType == NVT_DATA_TYPE_AUX && penMode == 0u)) {
+                     busErrors = badHeaders = 0;
+                     lastCounter = nvt_peek_counter(pk);
+                     const unsigned filter = lidFeed.lifted ? 3 : 0;
+                     native_touch_filter[filter] = native_touch_filter[filter] + 1;
+                     if (lidFeed.lifted && peekDataType == NVT_DATA_TYPE_AUX) {
+                         native_touch_filter[4] = native_touch_filter[4] + 1;
+-                    } else if (!lidFeed.lifted && ++auxFrameRun >= 4) {
++                    } else if (!lidFeed.lifted && penMode == 0u && ++auxFrameRun >= 4) {
+                         // Controller entered non-matrix 240 Hz auxiliary scan mode: force cmd 0x04=0
+                         // (rate-limited to at most once per 500 ms) so finger frames immediately resume.
+                         uint64_t nowTicks = mach_absolute_time(), minGap = 0;
+@@ -1057,10 +1264,59 @@ static void touchThread(void *, wait_result_t) {
+                 if (counter == lastCounter) break;
+                 lastCounter = counter;
+                 s->lastType = type;
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++                if (penMode != 0u && nvt_frame_data_type(s->frame) == NVT_DATA_TYPE_STYLUS) {
++                    __atomic_add_fetch(&gPenDiag.frames1d, 1u, __ATOMIC_RELAXED);
++                    if (!penStream) {
++                        penStream = true;
++                        if (hadContacts) {
++                            publish(0, kNoContacts);
++                            hadContacts = false;
++                            native_touch_contacts = 0;
++                        }
++                    }
++                    const uint64_t nowNs = penTicksToNs(mach_absolute_time());
++                    penPalmCooldown.arm(nowNs);
++                    uint32_t bp = 0, bb = 0;
++                    uint64_t bns = 0;
++                    bool bconn = false;
++                    samplePenBle(bp, bns, bb, bconn);
++                    const uint64_t sampleNs = penTicksToNs(mach_absolute_time());
++                    shengPen::Point pt = {};
++                    const bool wasInRange = penStrokeState.inRange;
++                    const penStroke::Config cfg = loadPenStrokeConfig();
++                    if (shengPen::decode(s->frame + NVT_THP_HEADER_LEN, NVT_THP_PAYLOAD_LEN, wasInRange, pt)) {
++                        __atomic_add_fetch(&gPenDiag.decoded, 1u, __ATOMIC_RELAXED);
++                        __atomic_store_n(&gPenDiag.tipStr, pt.tipStrength, __ATOMIC_RELAXED);
++                        const auto out = penStrokeState.onFrame(sampleNs, pt.x, pt.y, pt.tiltX, pt.tiltY, bp, bns, bconn, pt.tipStrength, cfg);
++                        if (penStrokeState.contactPeakStrength > 0) {
++                            __atomic_store_n(&gPenDiag.tipStrPeak, penStrokeState.contactPeakStrength, __ATOMIC_RELAXED);
++                        }
++                        emitPenOutput(out, bb, wasInRange);
++                    } else if (wasInRange) {
++                        const auto out = penStrokeState.onMissedFrame(sampleNs, bp, bns, bconn, cfg);
++                        if (out.action == penStroke::Action::ReleaseRange) penPalmCooldown.arm(sampleNs);
++                        emitPenOutput(out, bb, wasInRange);
++                    }
++                    break;
++                }
++                if (penMode != 0u && penStream) {
++                    const uint64_t exitNs = penTicksToNs(mach_absolute_time());
++                    if (penStrokeState.inRange) releasePen(exitNs);
++                    penStream = false;
++                    penPalmCooldown.arm(exitNs);
++                }
++                if (penMode != 0u && (++penIdleBleDiv & 15u) == 0u) {
++                    uint32_t bp = 0, bb = 0;
++                    uint64_t bns = 0;
++                    bool bconn = false;
++                    samplePenBle(bp, bns, bb, bconn);
++                }
++#endif
+                 if (type != 2 && type != 4) break;
+                 if (nvt_frame_data_type(s->frame) == NVT_DATA_TYPE_AUX) {
+                     native_touch_filter[0] = native_touch_filter[0] + 1;
+-                    fingerModeConfirmed = false;
++                    if (penMode == 0u) fingerModeConfirmed = false;
+                     break;
+                 }
+                 native_touch_valid = native_touch_valid + 1;
+@@ -1101,6 +1357,20 @@ static void touchThread(void *, wait_result_t) {
+                 native_touch_frames = native_touch_frames + 1;
+                 if (__atomic_load_n(&native_touch_snapshot_request, __ATOMIC_ACQUIRE)) takeDiagSnapshot(*s->core, matrix, type, n);
+                 if (n > 0 || gScriptedDown) touch_doze_contact(&doze, mach_absolute_time());
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++                if (penMode != 0u && !gScriptedDown) {
++                    const uint64_t fNs = penTicksToNs(mach_absolute_time());
++                    if (penPalmCooldown.shouldDropFingerFrame(fNs, n, NVT_SLOTS)) {
++                        __atomic_store_n(&gPenDiag.palmDrop, penPalmCooldown.dropped, __ATOMIC_RELAXED);
++                        if (hadContacts) {
++                            publish(0, kNoContacts);
++                            hadContacts = false;
++                            native_touch_contacts = 0;
++                        }
++                        n = 0;
++                    }
++                }
++#endif
+                 if (n > 0 || (n == 0 && !gScriptedDown)) {
+                     native_touch_contacts = static_cast<uint32_t>(n);
+                     if (n > 0) {native_touch_last_x = out[0].x; native_touch_last_y = out[0].y;}
+diff --git a/package/tests/sheng_pen_host.cpp b/package/tests/sheng_pen_host.cpp
+new file mode 100644
+index 0000000..0b646a1
+--- /dev/null
++++ b/package/tests/sheng_pen_host.cpp
+@@ -0,0 +1,557 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Host unit tests for Xiaomi Focus Pen 1st-Gen (M80p) pure-integer kernel modules:
++//   - TouchPen.h (4-plane 0x1d decoder, tipStrength, M80p tilt LUT, PalmCooldown)
++//   - TouchPenStroke.h (hover/contact/lift/edge-hold, hysteresis, capacitive pre-anchor,
++//     2-frame fast-lift, pure-integer Q8/Q16 One-Euro filter)
++//   - ShengPenHidCore.h (axis/pressure/tilt scaling, barrel isolation, 4-phase hover_move
++//     dispatch planner, deterministic FNV-1a UUID v5 matching NativeLegacyDisplay)
++//   - ShengPenPower.h (PMIC GLINK 0x53..0x5b encode/decode, double-MAC guard, timeout)
++
++#include <cassert>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++#include "../ShengPenHidCore.h"
++#include "../ShengPenPower.h"
++#include "../TouchPen.h"
++#include "../TouchPenStroke.h"
++
++static void put_le16(uint8_t *p, int16_t v) {
++    uint16_t u = static_cast<uint16_t>(v);
++    p[0] = static_cast<uint8_t>(u & 0xffu);
++    p[1] = static_cast<uint8_t>((u >> 8) & 0xffu);
++}
++
++static void put_plane_short(uint8_t *plane, unsigned node, unsigned line, int16_t val) {
++    // Nodes=40, Lines=12, RowMajor=false -> index = node * 12 + line
++    put_le16(plane + (node * 12u + line) * 2u, val);
++}
++
++static void put_plane_long(uint8_t *plane, unsigned node, unsigned line, int16_t val) {
++    // Nodes=60, Lines=8, RowMajor=true -> index = line * 60 + node
++    put_le16(plane + (line * 60u + node) * 2u, val);
++}
++
++static void test_touch_pen_decode_and_tilt() {
++    uint8_t payload[5160];
++    memset(payload, 0, sizeof(payload));
++    payload[shengPen::kindOffset] = shengPen::kind;
++
++    // Empty planes must not decode.
++    shengPen::Point pt = {};
++    assert(!shengPen::decode(payload, sizeof(payload), false, pt));
++    // Wrong kind must not decode.
++    payload[shengPen::kindOffset] = 0x00;
++    assert(!shengPen::decode(payload, sizeof(payload), false, pt));
++    payload[shengPen::kindOffset] = shengPen::kind;
++
++    uint8_t *p0 = payload + shengPen::planeOffset;
++    uint8_t *p1 = p0 + shengPen::planeBytes;
++    uint8_t *p2 = p1 + shengPen::planeBytes;
++    uint8_t *p3 = p2 + shengPen::planeBytes;
++
++    // Synthesize symmetric tip peak at short node 20 (centre=1056 -> 10560) and long node 30 (centre=1549 -> 15490)
++    put_plane_short(p0, 19, 4, 400);
++    put_plane_short(p0, 20, 4, 1200);
++    put_plane_short(p0, 21, 4, 400);
++
++    put_plane_long(p1, 29, 3, 400);
++    put_plane_long(p1, 30, 3, 1200);
++    put_plane_long(p1, 31, 3, 400);
++
++    // Without ring signal, tip decodes and tilt stays neutral (0, 0).
++    assert(shengPen::decode(payload, sizeof(payload), false, pt));
++    assert(pt.x >= 15400 && pt.x <= 15580);
++    // y is mirrored: shortMax - shortAxis = 20319 - 10560 = 9759
++    assert(pt.y >= 9680 && pt.y <= 9840);
++    assert(pt.tiltX == 0 && pt.tiltY == 0);
++    // Symmetric 3-tap energy: 400 + 1200 + 400 = 2000 on both axes -> tipStrength == 2000.
++    assert(pt.tipStrength == 2000);
++
++    // Add ring shifted +1 long node (+500 in 0.1px -> +15 deg) and -2 short nodes (dy = 10560 - 9560 = +1000 -> ~59 deg)
++    put_plane_short(p2, 17, 4, 300);
++    put_plane_short(p2, 18, 4, 900);
++    put_plane_short(p2, 19, 4, 300);
++
++    put_plane_long(p3, 30, 3, 300);
++    put_plane_long(p3, 31, 3, 900);
++    put_plane_long(p3, 32, 3, 300);
++
++    assert(shengPen::decode(payload, sizeof(payload), true, pt));
++    assert(pt.tiltX >= 12 && pt.tiltX <= 18);
++    assert(pt.tiltY >= 55 && pt.tiltY <= 62);
++
++    // Direct M80p tilt LUT boundary verification.
++    assert(shengPen::tilt(0) == 0);
++    assert(shengPen::tilt(500) == 15);
++    assert(shengPen::tilt(650) == 30);
++    assert(shengPen::tilt(870) == 45);
++    assert(shengPen::tilt(1010) == 60);
++    assert(shengPen::tilt(1080) == 70);
++    assert(shengPen::tilt(2000) == 70);
++    assert(shengPen::tilt(-650) == -30);
++    assert(shengPen::tilt(-1500) == -70);
++
++    printf("[PASS] test_touch_pen_decode_and_tilt\n");
++}
++
++static void test_palm_cooldown() {
++    shengPen::PalmCooldown pc = {};
++    constexpr uint64_t ms = 1000000ull;
++
++    // Inactive initially -> passes finger frames.
++    assert(!pc.shouldDropFingerFrame(100 * ms, 1, 12));
++
++    // Arm at t = 1000 ms (250 ms cooldown -> until 1250 ms).
++    pc.arm(1000 * ms);
++    assert(pc.shouldDropFingerFrame(1050 * ms, 1, 12));
++    assert(pc.shouldDropFingerFrame(1249 * ms, 2, 12));
++    assert(pc.dropped == 2u);
++
++    // At t = 1250 ms cooldown expired, but full-slot burst guard (n == 12) STILL suppresses transition burst.
++    assert(pc.shouldDropFingerFrame(1250 * ms, 12, 12));
++    assert(pc.dropped == 3u);
++
++    // Normal 1-finger touch after cooldown passes cleanly.
++    assert(!pc.shouldDropFingerFrame(1260 * ms, 1, 12));
++    // Clean empty frame disarms burst guard.
++    assert(!pc.shouldDropFingerFrame(1270 * ms, 0, 12));
++    assert(!pc.burstGuard);
++    assert(!pc.shouldDropFingerFrame(1280 * ms, 12, 12));
++
++    printf("[PASS] test_palm_cooldown\n");
++}
++
++static void test_sheng_pen_hid_core() {
++    // Axis scaling 0..30479 -> 0..0x10000
++    assert(sheng_pen_scale_axis_fixed(-10, SHENG_PEN_RAW_X_MAX) == 0);
++    assert(sheng_pen_scale_axis_fixed(0, SHENG_PEN_RAW_X_MAX) == 0);
++    assert(sheng_pen_scale_axis_fixed(SHENG_PEN_RAW_X_MAX, SHENG_PEN_RAW_X_MAX) == 0x10000);
++    assert(sheng_pen_scale_axis_fixed(SHENG_PEN_RAW_X_MAX + 50, SHENG_PEN_RAW_X_MAX) == 0x10000);
++    int32_t midX = sheng_pen_scale_axis_fixed(SHENG_PEN_RAW_X_MAX / 2, SHENG_PEN_RAW_X_MAX);
++    assert(midX >= 0x7ff0 && midX <= 0x8010);
++
++    // Pressure scaling 0..4095 -> 0..0x10000 (fixed) and 0..65535 (u16 integer mode)
++    assert(sheng_pen_scale_pressure_fixed(0u, 4095u) == 0);
++    assert(sheng_pen_scale_pressure_fixed(4095u, 4095u) == 0x10000);
++    assert(sheng_pen_scale_pressure_fixed(6000u, 4095u) == 0x10000);
++    int32_t halfP = sheng_pen_scale_pressure_fixed(2048u, 4095u);
++    assert(halfP >= 0x7ff0 && halfP <= 0x8020);
++    assert(sheng_pen_scale_pressure_u16(0u, 4095u) == 0u);
++    assert(sheng_pen_scale_pressure_u16(4095u, 4095u) == 65535u);
++    assert(sheng_pen_scale_pressure_u16(6000u, 4095u) == 65535u);
++    assert(sheng_pen_scale_pressure_u16(100u, 0u) == 0u);
++    uint32_t halfU16 = sheng_pen_scale_pressure_u16(2048u, 4095u);
++    assert(halfU16 >= 32768u && halfU16 <= 32784u);
++    assert(SHENG_PEN_PRESSURE_SCALE_NORM == 0u && SHENG_PEN_PRESSURE_SCALE_U16 == 1u);
++    assert(SHENG_PEN_POINTER_RESOLUTION_FIXED == 26214400u);
++    assert(SHENG_HID_USAGE_PAGE_DIGITIZER == 0x0du);
++    assert(SHENG_HID_USAGE_DIG_PEN == 0x02u && SHENG_HID_USAGE_DIG_STYLUS == 0x20u);
++
++    // Independent X/Y tilt scaling across all 3 tilt-scale modes
++    assert(sheng_pen_scale_tilt_fixed(45, SHENG_PEN_TILT_SCALE_NORM) == 32768);
++    assert(sheng_pen_scale_tilt_fixed(-45, SHENG_PEN_TILT_SCALE_NORM) == -32768);
++    assert(sheng_pen_scale_tilt_fixed(90, SHENG_PEN_TILT_SCALE_NORM) ==
++           sheng_pen_scale_tilt_fixed(70, SHENG_PEN_TILT_SCALE_NORM));
++    assert(sheng_pen_scale_tilt_fixed(68, SHENG_PEN_TILT_SCALE_DEG) == (68 * 65536));
++    assert(sheng_pen_scale_tilt_fixed(-11, SHENG_PEN_TILT_SCALE_DEG) == (-11 * 65536));
++    assert(sheng_pen_scale_tilt_fixed(45, SHENG_PEN_TILT_SCALE_S16) == (16383 * 65536));
++    assert(sheng_pen_scale_tilt_s16(0) == 0);
++    assert(sheng_pen_scale_tilt_s16(45) == 16383);
++    assert(sheng_pen_scale_tilt_s16(-45) == -16383);
++    assert(sheng_pen_scale_tilt_s16(70) == 25485);
++    assert(sheng_pen_scale_tilt_s16(90) == 25485);
++
++    // Button mask & event mask helpers (including barrel-button isolation)
++    assert(sheng_pen_hid_button_mask(0x01u, 0) == 0u);
++    assert(sheng_pen_hid_button_mask(0x03u, 1) == 1u);
++    assert(sheng_pen_hid_button_mask(0x07u, 1) == 3u);
++    assert(sheng_pen_hid_button_mask(0x0du, 0) == 6u);
++    assert(sheng_pen_hid_button_mask_ex(0x0fu, 1, 0u) == 1u);
++    assert(sheng_pen_hid_button_mask_ex(0x0du, 0, 0u) == 0u);
++    assert(sheng_pen_hid_button_mask_ex(0x0fu, 1, 1u) == 7u);
++    assert(sheng_pen_scale_pressure_u16(0u, 8191u) == 0u);
++    assert(sheng_pen_scale_pressure_u16(8191u, 8191u) == 65535u);
++    uint32_t half8191 = sheng_pen_scale_pressure_u16(4096u, 8191u);
++    assert(half8191 >= 32768u && half8191 <= 32784u);
++    uint32_t em = sheng_pen_hid_event_mask(1, 0, 1, 0, 1, 1);
++    assert(em == (SHENG_HID_DIG_EVENT_RANGE | SHENG_HID_DIG_EVENT_TOUCH |
++                  SHENG_HID_DIG_EVENT_POSITION | SHENG_HID_DIG_EVENT_ATTRIBUTE));
++
++    // Deterministic UUID v5 formatting matching NativeLegacyDisplay / NativeHidInput / ShengAlsHidCore bit-for-bit
++    auto ref_native_uuid = [](uint64_t seed, char out[37]) {
++        static const char label[] = "builtin-display-container";
++        static const char hex[] = "0123456789ABCDEF";
++        uint8_t u[16];
++        uint64_t h = 0xcbf29ce484222325ull;
++        for (unsigned i = 0; i < 8u; ++i) h = (h ^ ((seed >> (8u * i)) & 0xffu)) * 0x100000001b3ull;
++        for (unsigned half = 0; half < 2u; ++half) {
++            for (const char *c = label; *c; ++c) h = (h ^ (uint8_t)*c) * 0x100000001b3ull;
++            h = (h ^ (uint64_t)half) * 0x100000001b3ull;
++            for (unsigned i = 0; i < 8u; ++i) u[half * 8u + i] = (uint8_t)(h >> (8u * i));
++        }
++        u[6] = (uint8_t)((u[6] & 0x0fu) | 0x50u);
++        u[8] = (uint8_t)((u[8] & 0x3fu) | 0x80u);
++        unsigned p = 0;
++        for (unsigned i = 0; i < 16u; ++i) {
++            if (i == 4u || i == 6u || i == 8u || i == 10u) out[p++] = '-';
++            out[p++] = hex[(u[i] >> 4) & 0xfu];
++            out[p++] = hex[u[i] & 0xfu];
++        }
++        out[36] = '\0';
++    };
++    const uint64_t seeds[] = {0ULL, 0x0123456789abcdefULL, 0xdeadbeefcafebabeULL};
++    for (uint64_t s : seeds) {
++        char u1[37], uref[37];
++        sheng_pen_format_container_uuid(s, u1);
++        ref_native_uuid(s, uref);
++        assert(strlen(u1) == 36u && strcmp(u1, uref) == 0);
++        assert(u1[8] == '-' && u1[13] == '-' && u1[14] == '5' && u1[18] == '-' && u1[23] == '-');
++        assert(u1[19] == '8' || u1[19] == '9' || u1[19] == 'A' || u1[19] == 'B');
++    }
++    char golden[37];
++    sheng_pen_format_container_uuid(0x0123456789abcdefULL, golden);
++    assert(strcmp(golden, "5FD4E93C-DF05-537D-9E08-44E95FB34827") == 0);
++    assert(SHENG_HID_TRANSDUCER_TYPE_STYLUS == 0u);
++    assert(SHENG_HID_TRANSDUCER_TYPE_FINGER == 2u);
++    assert(SHENG_HID_FIELD_DIG_IDENTITY == 0x000b0006u);
++    assert(SHENG_HID_FIELD_DIG_DISPLAY_INT == 0x000b0019u);
++    assert(SHENG_HID_SUPPORTED_EVENT_MASK_DIG == (1ULL << 11));
++
++    printf("[PASS] test_sheng_pen_hid_core\n");
++}
++
++static void test_pen_stroke_state_machine() {
++    penStroke::StrokeState st = {};
++    penStroke::Config cfg = {};
++    cfg.tipStrengthMin = 0u;
++    cfg.liftStrengthDropPct = 0u;
++    cfg.preAnchorStr = 0u;
++    cfg.filtMinMHz = 0u;
++    cfg.tapSlopRaw = 60u;
++    constexpr uint64_t ms = 1000000ull;
++
++    // 1. Hover entry (pressure = 0)
++    auto o = st.onFrame(100 * ms, 10000, 8000, 10, -5, 0, 95 * ms, true, 0, cfg);
++    assert(o.action == penStroke::Action::Emit && o.inRange && !o.tipDown && o.pressure == 0);
++
++    // 2. Contact onset with positive BLE pressure
++    o = st.onFrame(110 * ms, 10100, 8050, 12, -4, 1500, 108 * ms, true, 0, cfg);
++    assert(o.action == penStroke::Action::Emit && o.inRange && o.tipDown && o.pressure == 1500);
++
++    // 3. Fast BLE cadence (< 60 ms x3) tightens maxAge from 500 ms -> 240 ms
++    st.onFrame(125 * ms, 10200, 8100, 12, -4, 2200, 122 * ms, true, 0, cfg);
++    st.onFrame(140 * ms, 10300, 8150, 12, -4, 2400, 136 * ms, true, 0, cfg);
++    st.onFrame(155 * ms, 10400, 8200, 12, -4, 2600, 150 * ms, true, 0, cfg);
++    assert(st.cadence.maxAgeNs == penStroke::pressureFastMaxAgeNs);
++
++    // 4. Missed THP frame while BLE pressure is still fresh holds contact (no premature lift).
++    o = st.onMissedFrame(170 * ms, 2600, 150 * ms, true, cfg);
++    assert(o.action == penStroke::Action::None && st.tipDown && st.inRange);
++
++    // 5. Explicit zero BLE pressure closes stroke cleanly at lastContactX/Y (10400, 8200) without drift!
++    o = st.onFrame(180 * ms, 10999, 8999, 0, 0, 0, 178 * ms, true, 0, cfg);
++    assert(o.action == penStroke::Action::Emit && o.inRange && !o.tipDown && o.lifting);
++    assert(o.x == 10400 && o.y == 8200);
++
++    // 6. Two hover misses release range cleanly.
++    o = st.onMissedFrame(190 * ms, 0, 178 * ms, true, cfg);
++    assert(o.action == penStroke::Action::None);
++    o = st.onMissedFrame(200 * ms, 0, 178 * ms, true, cfg);
++    assert(o.action == penStroke::Action::ReleaseRange && !o.inRange && !st.inRange);
++
++    // 7. Edge-hold window: contact started near edge gets 300 ms limit when BLE is fresh.
++    st.resetAll();
++    st.onFrame(500 * ms, 100, 100, 0, 0, 1800, 498 * ms, true, 0, cfg);
++    assert(st.edgeStarted);
++    o = st.onTimeoutTick(720 * ms, 1800, 700 * ms, true, cfg);
++    assert(o.action == penStroke::Action::None && st.inRange && st.tipDown);
++    o = st.onTimeoutTick(810 * ms, 1800, 800 * ms, true, cfg);
++    assert(o.action == penStroke::Action::ReleaseRange && !st.inRange);
++
++    printf("[PASS] test_pen_stroke_state_machine\n");
++}
++
++static void test_pen_stroke_hysteresis_and_fast_lift() {
++    penStroke::StrokeState st = {};
++    penStroke::Config cfg = {};
++    cfg.tapSlopRaw = 60u;
++    cfg.tipStrengthMin = 0u;
++    cfg.liftStrengthDropPct = 0u;
++    cfg.preAnchorStr = 0u;
++    cfg.filtMinMHz = 0u;
++    constexpr uint64_t ms = 1000000ull;
++
++    // 1. Default hysteresis (180 down / 80 up) rejects M80p 0g hover noise 1..179.
++    auto o = st.onFrame(100 * ms, 10000, 8000, 0, 0, 164, 98 * ms, true, 1200, cfg);
++    assert(o.action == penStroke::Action::Emit && o.inRange && !o.tipDown && o.pressure == 0);
++    o = st.onFrame(104 * ms, 10010, 8005, 0, 0, 179, 102 * ms, true, 1200, cfg);
++    assert(!o.tipDown && o.pressure == 0);
++    o = st.onFrame(108 * ms, 10020, 8010, 0, 0, 180, 106 * ms, true, 1800, cfg);
++    assert(o.tipDown && o.pressure == 180 && st.dragLatched);
++    o = st.onFrame(112 * ms, 10025, 8012, 0, 0, 80, 110 * ms, true, 1800, cfg);
++    assert(o.tipDown && o.pressure == 80);
++    o = st.onFrame(116 * ms, 10050, 8030, 0, 0, 79, 114 * ms, true, 900, cfg);
++    assert(!o.tipDown && o.lifting && o.pressure == 0);
++    assert(o.x == 10020 && o.y == 8010);
++
++    // 2. releaseRange(nowNs) stamps liftNs so re-entering hover never resurrects stale positive BLE.
++    st.resetAll();
++    o = st.onFrame(200 * ms, 12000, 9000, 0, 0, 1200, 198 * ms, true, 2000, cfg);
++    assert(o.tipDown && st.inRange);
++    auto rel = st.releaseRange(210 * ms);
++    assert(rel.action == penStroke::Action::ReleaseRange && rel.lifting && !st.inRange);
++    assert(st.liftNs >= 210 * ms);
++    o = st.onFrame(230 * ms, 12500, 9500, 0, 0, 1200, 198 * ms, true, 1000, cfg);
++    assert(o.inRange && !o.tipDown && o.pressure == 0);
++    o = st.onFrame(240 * ms, 12500, 9500, 0, 0, 500, 235 * ms, true, 2000, cfg);
++    assert(o.inRange && o.tipDown && o.pressure == 500);
++
++    // 3. 315 ms BLE reporting gap does not split a continuous stroke under default bleStaleMs=360.
++    st.resetAll();
++    st.onFrame(1000 * ms, 10000, 10000, 0, 0, 1500, 998 * ms, true, 2000, cfg);
++    st.onFrame(1020 * ms, 10100, 10000, 0, 0, 1600, 1018 * ms, true, 2000, cfg);
++    st.onFrame(1040 * ms, 10200, 10000, 0, 0, 1700, 1038 * ms, true, 2000, cfg);
++    st.onFrame(1060 * ms, 10300, 10000, 0, 0, 1800, 1058 * ms, true, 2000, cfg);
++    assert(st.cadence.maxAgeNs == penStroke::pressureFastMaxAgeNs);
++    o = st.onFrame(1373 * ms, 10800, 10000, 0, 0, 1800, 1058 * ms, true, 2000, cfg);
++    assert(o.tipDown && o.pressure == 1800);
++    o = st.onFrame(1423 * ms, 10900, 10000, 0, 0, 1800, 1058 * ms, true, 2000, cfg);
++    assert(!o.tipDown && o.lifting && o.x == 10800 && o.y == 10000);
++
++    // 4. Click-anchor / tap-slop stabilizer.
++    st.resetAll();
++    o = st.onFrame(2000 * ms, 15000, 10000, 0, 0, 900, 1998 * ms, true, 2000, cfg);
++    assert(o.tipDown && o.x == 15000 && o.y == 10000 && st.dragLatched);
++    o = st.onFrame(2010 * ms, 15040, 10040, 0, 0, 950, 2008 * ms, true, 2000, cfg);
++    assert(o.tipDown && o.x == 15000 && o.y == 10000 && st.dragLatched);
++    o = st.onFrame(2020 * ms, 15060, 10000, 0, 0, 950, 2018 * ms, true, 2000, cfg);
++    assert(o.tipDown && o.x == 15060 && o.y == 10000 && !st.dragLatched);
++    o = st.onFrame(2030 * ms, 15200, 10200, 0, 0, 0, 2028 * ms, true, 500, cfg);
++    assert(!o.tipDown && o.lifting && o.x == 15060 && o.y == 10000);
++
++    // 5. 240 Hz capacitive tipStrengthMin onset gate & 2-frame liftStrengthDropPct fast-lift.
++    st.resetAll();
++    penStroke::Config capCfg = cfg;
++    capCfg.tipStrengthMin = 1500u;
++    capCfg.liftStrengthDropPct = 50u;
++    o = st.onFrame(3000 * ms, 10000, 10000, 0, 0, 500, 2998 * ms, true, 1100, capCfg);
++    assert(!o.tipDown && o.pressure == 0);
++    o = st.onFrame(3004 * ms, 10000, 10000, 0, 0, 500, 3002 * ms, true, 2400, capCfg);
++    assert(o.tipDown && st.contactPeakStrength == 2400);
++    o = st.onFrame(3008 * ms, 10010, 10000, 0, 0, 500, 3002 * ms, true, 1000, capCfg);
++    assert(o.tipDown && st.lowStrengthStreak == 1u);
++    o = st.onFrame(3012 * ms, 10020, 10000, 0, 0, 500, 3002 * ms, true, 900, capCfg);
++    assert(!o.tipDown && o.lifting && o.x == 10000 && o.y == 10000);
++    o = st.onFrame(3016 * ms, 10030, 10000, 0, 0, 500, 3002 * ms, true, 2400, capCfg);
++    assert(!o.tipDown && o.pressure == 0);
++
++    printf("[PASS] test_pen_stroke_hysteresis_and_fast_lift\n");
++}
++
++static void test_pen_stroke_one_euro_and_pre_anchor() {
++    constexpr uint64_t ms = 1000000ull;
++    constexpr uint64_t dt240 = 4167000ull; // 240 Hz
++
++    // Verify default Config values.
++    penStroke::Config defCfg = {};
++    assert(defCfg.tipDownThresh == 180u && defCfg.tipUpThresh == 80u);
++    assert(defCfg.bleStaleMs == 360u && defCfg.tapSlopRaw == 90u);
++    assert(defCfg.tipStrengthMin == 700u && defCfg.liftStrengthDropPct == 55u);
++    assert(defCfg.preAnchorStr == 850u && defCfg.filtMinMHz == 2500u && defCfg.filtBeta == 150u);
++
++    // 1. Pure-integer One-Euro filter attenuates stationary +-80 raw jitter to < 10 raw.
++    penStroke::StrokeState st = {};
++    st.onFrame(100 * ms, 10000, 10000, 0, 0, 0, 95 * ms, true, 400, defCfg);
++    int minOutX = 30479, maxOutX = 0;
++    for (int i = 1; i <= 60; ++i) {
++        const int jitter = (i & 1) ? 80 : -80;
++        auto o = st.onFrame(100 * ms + static_cast<uint64_t>(i) * dt240,
++                            10000 + jitter, 10000 - jitter, 0, 0, 0, 95 * ms, true, 400, defCfg);
++        if (i >= 30) {
++            if (o.x < minOutX) minOutX = o.x;
++            if (o.x > maxOutX) maxOutX = o.x;
++        }
++    }
++    assert((maxOutX - minOutX) < 10);
++
++    // 2. Fast drawing stroke (400 raw / 4.167 ms) tracks within < 3 ms (< 288 raw).
++    st.resetAll();
++    int rawPos = 5000;
++    st.onFrame(500 * ms, rawPos, 10000, 0, 0, 1200, 498 * ms, true, 1200, defCfg);
++    int lastOutX = 5000;
++    for (int i = 1; i <= 10; ++i) {
++        rawPos += 400;
++        auto o = st.onFrame(500 * ms + static_cast<uint64_t>(i) * dt240,
++                            rawPos, 10000, 0, 0, 1200, 498 * ms + static_cast<uint64_t>(i) * dt240,
++                            true, 1200, defCfg);
++        lastOutX = o.x;
++    }
++    assert(rawPos - lastOutX >= 0 && rawPos - lastOutX < 288);
++
++    // 3. Zero fly-in on fresh range entry.
++    auto rel = st.releaseRange(600 * ms);
++    assert(rel.action == penStroke::Action::ReleaseRange && !st.filterValid);
++    auto reenter = st.onFrame(620 * ms, 25000, 15000, 0, 0, 0, 615 * ms, true, 400, defCfg);
++    assert(reenter.x == 25000 && reenter.y == 15000);
++
++    // 4. filtMinMHz == 0 bypasses filter cleanly.
++    penStroke::Config noFilt = defCfg;
++    noFilt.filtMinMHz = 0u;
++    auto rawJump = st.onFrame(624 * ms, 25050, 15040, 0, 0, 0, 615 * ms, true, 400, noFilt);
++    assert(rawJump.x == 25050 && rawJump.y == 15040);
++
++    // 5. Capacitive pre-anchor bridges 70 ms BLE lag and rescues fast taps.
++    st.resetAll();
++    penStroke::Config preCfg = defCfg;
++    preCfg.filtMinMHz = 0u;
++    auto o = st.onFrame(1000 * ms, 10000, 10000, 0, 0, 0, 990 * ms, true, 400, preCfg);
++    assert(!st.preAnchorActive && !o.tipDown);
++    o = st.onFrame(1004 * ms, 10000, 10000, 0, 0, 0, 990 * ms, true, 1150, preCfg);
++    assert(st.preAnchorActive && st.preAnchorX == 10000 && st.preAnchorY == 10000 && !o.tipDown);
++    o = st.onFrame(1040 * ms, 10045, 10030, 0, 0, 0, 990 * ms, true, 1180, preCfg);
++    assert(o.x == 10000 && o.y == 10000 && !o.tipDown);
++    o = st.onFrame(1074 * ms, 10060, 10040, 0, 0, 900, 1072 * ms, true, 550, preCfg);
++    assert(o.tipDown && o.pressure == 900 && o.x == 10000 && o.y == 10000);
++    assert(st.lowStrengthStreak == 1u);
++    o = st.onFrame(1078 * ms, 10120, 10090, 0, 0, 900, 1072 * ms, true, 400, preCfg);
++    assert(!o.tipDown && o.lifting && o.x == 10000 && o.y == 10000);
++
++    // 6. Fast swipe before BLE arrives slides pre-anchor forward.
++    st.resetAll();
++    st.onFrame(2000 * ms, 10000, 10000, 0, 0, 0, 1990 * ms, true, 1100, preCfg);
++    assert(st.preAnchorX == 10000);
++    st.onFrame(2012 * ms, 10200, 10000, 0, 0, 0, 1990 * ms, true, 1150, preCfg);
++    assert(st.preAnchorX == 10200);
++    o = st.onFrame(2020 * ms, 10210, 10000, 0, 0, 1200, 2018 * ms, true, 1150, preCfg);
++    assert(o.tipDown && o.x == 10200);
++
++    // 7. preAnchorStr == 0 bypasses pre-anchor cleanly.
++    st.resetAll();
++    penStroke::Config noPreCfg = preCfg;
++    noPreCfg.preAnchorStr = 0u;
++    st.onFrame(2500 * ms, 10000, 10000, 0, 0, 0, 2490 * ms, true, 1150, noPreCfg);
++    assert(!st.preAnchorActive);
++    o = st.onFrame(2520 * ms, 10050, 10000, 0, 0, 900, 2518 * ms, true, 550, noPreCfg);
++    assert(!o.tipDown);
++
++    // 8. Simultaneous lift + range-release preserves out.lifting == true.
++    st.resetAll();
++    st.onFrame(3000 * ms, 12000, 9000, 0, 0, 1500, 2998 * ms, true, 1200, preCfg);
++    o = st.onTimeoutTick(3110 * ms, 0, 3108 * ms, true, preCfg);
++    assert(o.action == penStroke::Action::ReleaseRange && !o.inRange && !o.tipDown && o.lifting);
++    assert(o.x == 12000 && o.y == 9000);
++
++    // 9. tipUpThresh > tipDownThresh clamping & tapSlopRaw == 0 bypass.
++    penStroke::Config clampCfg = preCfg;
++    clampCfg.tipDownThresh = 150u;
++    clampCfg.tipUpThresh = 300u;
++    clampCfg.tapSlopRaw = 0u;
++    assert(clampCfg.effectiveTipUp() == 150u);
++    st.resetAll();
++    o = st.onFrame(4000 * ms, 8000, 8000, 0, 0, 200, 3998 * ms, true, 1100, clampCfg);
++    assert(o.tipDown && !st.dragLatched);
++    o = st.onFrame(4004 * ms, 8005, 8003, 0, 0, 200, 3998 * ms, true, 1100, clampCfg);
++    assert(o.tipDown && o.x == 8005 && o.y == 8003);
++
++    // 10. ShengPenHidCore 4-phase hover_move=0 vs hover_move=1 dispatch planner.
++    auto pl = sheng_pen_hid_plan_dispatch(0, 1, 0, 0, 0);
++    assert(pl.count == 0u);
++    pl = sheng_pen_hid_plan_dispatch(0, 1, 1, 0, 0);
++    assert(pl.count == 2u && pl.steps[0].in_range == 1u && pl.steps[0].touch == 0u &&
++           pl.steps[1].in_range == 1u && pl.steps[1].touch == 1u);
++    pl = sheng_pen_hid_plan_dispatch(0, 1, 1, 1, 1);
++    assert(pl.count == 1u && pl.steps[0].in_range == 1u && pl.steps[0].touch == 1u);
++    pl = sheng_pen_hid_plan_dispatch(0, 1, 0, 1, 1);
++    assert(pl.count == 2u && pl.steps[0].in_range == 1u && pl.steps[0].touch == 0u &&
++           pl.steps[1].in_range == 0u && pl.steps[1].touch == 0u);
++    pl = sheng_pen_hid_plan_dispatch(0, 1, 0, 1, 0);
++    assert(pl.count == 1u && pl.steps[0].in_range == 0u && pl.steps[0].touch == 0u);
++    pl = sheng_pen_hid_plan_dispatch(1, 1, 0, 0, 0);
++    assert(pl.count == 1u && pl.steps[0].in_range == 1u && pl.steps[0].touch == 0u);
++    pl = sheng_pen_hid_plan_dispatch(1, 0, 0, 0, 0);
++    assert(pl.count == 0u);
++
++    printf("[PASS] test_pen_stroke_one_euro_and_pre_anchor\n");
++}
++
++static void make_glink_reply(uint8_t out[24], uint32_t prop, uint32_t val, int32_t result) {
++    pen_power_put(out + 0, 32778u);
++    pen_power_put(out + 4, 1u);
++    pen_power_put(out + 8, 0x50u);
++    pen_power_put(out + 12, prop);
++    pen_power_put(out + 16, val);
++    pen_power_put(out + 20, static_cast<uint32_t>(result));
++}
++
++static void test_sheng_pen_power() {
++    ShengPenPower pp;
++    pen_power_init(&pp);
++    pen_power_begin(&pp, 1000u);
++
++    uint32_t expected_vals[PenPowerFields] = {
++        0x11223344u, // PenMacLow
++        0x00005566u, // PenMacHigh
++        120u,        // PenIout
++        5000u,       // PenVout
++        85u,         // PenSoc
++        1u,          // PenHall3
++        0u,          // PenHall4
++        2u,          // PenTxState
++        0u           // PenPlaceError
++    };
++
++    uint8_t req[24], rsp[24];
++    int rc = 0;
++    for (unsigned step = 0; step < PenPowerFields + 2; ++step) {
++        assert(pen_power_next(&pp, req) == 24u);
++        assert(pen_power_u32(req) == 32778u);
++        assert(pen_power_u32(req + 8) == 0x50u);
++        uint32_t prop = pen_power_u32(req + 16);
++        assert(prop >= 0x53u && prop < 0x53u + PenPowerFields);
++        make_glink_reply(rsp, prop, expected_vals[prop - 0x53u], 0);
++        rc = pen_power_receive(&pp, rsp, sizeof(rsp), 1000u + step * 10u);
++        assert(rc == (step + 1 == PenPowerFields + 2 ? 2 : 1));
++    }
++    assert(pp.valid == ((1u << PenPowerFields) - 1u));
++    assert(pp.value[PenMacLow] == 0x11223344u);
++    assert(pp.value[PenMacHigh] == 0x00005566u);
++    assert(pp.value[PenSoc] == 85u);
++    assert(pp.value[PenHall3] == 1u);
++
++    // Double-MAC mismatch mid-cycle must clear MAC valid bits (bits 0..1).
++    pen_power_begin(&pp, 3000u);
++    for (unsigned step = 0; step < PenPowerFields + 2; ++step) {
++        assert(pen_power_next(&pp, req) == 24u);
++        uint32_t prop = pen_power_u32(req + 16);
++        uint32_t val = expected_vals[prop - 0x53u];
++        if (step == PenPowerFields) val ^= 0xffu;
++        make_glink_reply(rsp, prop, val, 0);
++        rc = pen_power_receive(&pp, rsp, sizeof(rsp), 3000u + step * 10u);
++    }
++    assert(rc == 2);
++    assert((pp.valid & 3u) == 0u);
++    assert((pp.valid & (1u << PenSoc)) != 0u);
++
++    // Timeout advances cursor and increments error count.
++    pen_power_begin(&pp, 6000u);
++    assert(pen_power_next(&pp, req) == 24u);
++    assert(pen_power_timeout(&pp, 6500u) == 1);
++    assert(pp.last_result == -60 && pp.errors >= 1u);
++
++    printf("[PASS] test_sheng_pen_power\n");
++}
++
++int main() {
++    test_touch_pen_decode_and_tilt();
++    test_palm_cooldown();
++    test_sheng_pen_hid_core();
++    test_pen_stroke_state_machine();
++    test_pen_stroke_hysteresis_and_fast_lift();
++    test_pen_stroke_one_euro_and_pre_anchor();
++    test_sheng_pen_power();
++    printf("ALL SHENG PEN KERNEL HOST TESTS PASSED (7/7)\n");
++    return 0;
++}
+diff --git a/scripts/build-gop-legacy-display-27.py b/scripts/build-gop-legacy-display-27.py
+index fe03b94..8c6bca0 100644
+--- a/scripts/build-gop-legacy-display-27.py
++++ b/scripts/build-gop-legacy-display-27.py
+@@ -585,6 +585,7 @@ if HAS_ALS_HID:
+         'typedef double IOHIDFloat;\n'
+         'enum {\n'
+         '    kIOHIDEventTypeNULL = 0,\n'
++        '    kIOHIDEventTypeDigitizer = 11,\n'
+         '    kIOHIDEventTypeAmbientLightSensor = 12,\n'
+         '};\n'
+         'enum {\n'
+@@ -610,35 +611,60 @@ if HAS_ALS_HID:
+         i += 1
+     als_hid_command += ['-Oz', '-I', str(ROOT / 'kits/sheng'), '-I', str(ALS_HID_DIR / 'include')]
+     run(als_hid_command, cwd=r['directory'])
+-    als_hid_raw = (ALS_HID_DIR / 'ShengAlsHidService.o').read_bytes()
+-    als_hid_found = object_symbols(als_hid_raw)
+-    als_hid_vtables = [n for n, _, k in als_hid_found if n.startswith('__ZTV') and k != 1 and '9MetaClassE' not in n]
++    pen_hid_src = ROOT / 'kits/sheng/ShengPenHidService.cpp'
++    has_pen_hid = pen_hid_src.is_file()
++    if has_pen_hid:
++        pen_hid_command = [
++            str(pen_hid_src) if x == str(ROOT / 'kits/sheng/ShengAlsHidService.cpp') else
++            str(ALS_HID_DIR / 'ShengPenHidService.o') if x == str(ALS_HID_DIR / 'ShengAlsHidService.o') else
++            str(ALS_HID_DIR / 'ShengPenHidService.d') if x == str(ALS_HID_DIR / 'ShengAlsHidService.d') else x
++            for x in als_hid_command
++        ]
++        run(pen_hid_command, cwd=r['directory'])
+     als_hid_bindings = {n: int(v, 16) + slide for n, v in als_hid_abi['bindings'].items()}
++    if has_pen_hid and BUILD == '26C5035r':
++        # Verified 26C5035r com.apple.iokit.IOHIDFamily unslid exports for ShengPenHidService.
++        for _sym, _unslid in (
++            ('__ZN10IOHIDEvent14digitizerEventEyjjbjiiiiiij', 0xfffffe000ab65a74),
++            ('__ZN10IOHIDEvent15setIntegerValueEjij', 0xfffffe000ab6a83c),
++            ('__ZN10IOHIDEvent13setFixedValueEjij', 0xfffffe000ab6c0ac),
++            ('__ZN10IOHIDEvent11appendChildEPS_', 0xfffffe000ab6672c),
++        ):
++            als_hid_bindings.setdefault(_sym, _unslid + slide)
+     als_by_div = {}
+     for idx, (_, d) in enumerate(als_hid_slots):
+         als_by_div.setdefault(d, []).append(idx)
+-    als_slot_of = {}
+-    for vt_name in als_hid_vtables:
+-        for idx, entry in enumerate(object_vtable(als_hid_raw, als_hid_found, vt_name, len(als_hid_slots))):
+-            if entry and '17IOHIDEventService' in entry[0]:
+-                require(als_slot_of.setdefault(entry[0], idx) == idx, f'{entry[0]}: one slot in ShengAlsHidService vtable')
+-    for name in sorted({n for n, _, k in als_hid_found if k == 1 and ('17IOHIDEventService' in n)} - set(als_hid_bindings)):
+-        if name in als_slot_of:
+-            slot = als_slot_of[name]
+-        else:
+-            matches = als_by_div.get(discriminator(name[1:]), [])
+-            require(len(matches) == 1, f'{name}: one original IOHIDEventService slot with its discriminator')
+-            slot = matches[0]
+-        require(slot not in als_hid_pure, f'{name}: not an abstract original slot')
+-        als_hid_bindings[name] = als_hid_slots[slot][0] + slide
+-    for vt_name in als_hid_vtables:
+-        entries = object_vtable(als_hid_raw, als_hid_found, vt_name, len(als_hid_slots))
+-        require(all(entries), f'{vt_name}: at least the {len(als_hid_slots)} IOHIDEventService entries')
+-        for idx, (name, word) in enumerate(entries):
+-            require(word >> 63 and word >> 48 & 1 and word >> 49 & 3 == 0 and (word >> 32) & 0xffff == als_hid_slots[idx][1],
+-                    f'{vt_name} slot {idx} ({name}) signed with the original diversity {als_hid_slots[idx][1]:#x}')
+-            if '17IOHIDEventService' in name:
+-                require(als_hid_bindings.get(name) == als_hid_slots[idx][0] + slide, f'{vt_name} slot {idx} ({name}) is the original entry')
++    als_hid_vtables = []
++    ev_svc_objs = [('ShengAlsHidService', ALS_HID_DIR / 'ShengAlsHidService.o')]
++    if has_pen_hid:
++        ev_svc_objs.append(('ShengPenHidService', ALS_HID_DIR / 'ShengPenHidService.o'))
++    for svc_stem, obj_path in ev_svc_objs:
++        obj_raw = obj_path.read_bytes()
++        obj_found = object_symbols(obj_raw)
++        vtables = [n for n, _, k in obj_found if n.startswith('__ZTV') and k != 1 and '9MetaClassE' not in n]
++        als_slot_of = {}
++        for vt_name in vtables:
++            for idx, entry in enumerate(object_vtable(obj_raw, obj_found, vt_name, len(als_hid_slots))):
++                if entry and '17IOHIDEventService' in entry[0]:
++                    require(als_slot_of.setdefault(entry[0], idx) == idx, f'{entry[0]}: one slot in {svc_stem} vtable')
++        for name in sorted({n for n, _, k in obj_found if k == 1 and ('17IOHIDEventService' in n)} - set(als_hid_bindings)):
++            if name in als_slot_of:
++                slot = als_slot_of[name]
++            else:
++                matches = als_by_div.get(discriminator(name[1:]), [])
++                require(len(matches) == 1, f'{name}: one original IOHIDEventService slot with its discriminator')
++                slot = matches[0]
++            require(slot not in als_hid_pure, f'{name}: not an abstract original slot')
++            als_hid_bindings[name] = als_hid_slots[slot][0] + slide
++        for vt_name in vtables:
++            entries = object_vtable(obj_raw, obj_found, vt_name, len(als_hid_slots))
++            require(all(entries), f'{vt_name}: at least the {len(als_hid_slots)} IOHIDEventService entries')
++            for idx, (name, word) in enumerate(entries):
++                require(word >> 63 and word >> 48 & 1 and word >> 49 & 3 == 0 and (word >> 32) & 0xffff == als_hid_slots[idx][1],
++                        f'{vt_name} slot {idx} ({name}) signed with the original diversity {als_hid_slots[idx][1]:#x}')
++                if '17IOHIDEventService' in name:
++                    require(als_hid_bindings.get(name) == als_hid_slots[idx][0] + slide, f'{vt_name} slot {idx} ({name}) is the original entry')
++        als_hid_vtables += vtables
+     ALS_HID_DATA = {'__ZN17IOHIDEventService10gMetaClassE', '__ZTV17IOHIDEventService'}
+     als_text, als_addrs = '.text\n.p2align 2\n', ''
+     for name, va in sorted(als_hid_bindings.items()):
+@@ -657,7 +683,12 @@ if HAS_ALS_HID:
+     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_ShengAlsHidService.cpp',
+          ALS_HID_DIR / 'ShengAlsHidService.o', als_hid_late])
+     input_objects += [als_hid_late, ALS_HID_DIR / 'als-hid-bindings.o', ALS_HID_DIR / 'als-hid-addresses.o']
+-    print(f'HID ALS: {len(als_hid_bindings)} original IOHIDEventService bindings, vtables {als_hid_vtables} match the original diversities')
++    if has_pen_hid:
++        pen_hid_late = ALS_HID_DIR / 'ShengPenHidService.late.o'
++        run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_ShengPenHidService.cpp',
++             ALS_HID_DIR / 'ShengPenHidService.o', pen_hid_late])
++        input_objects.append(pen_hid_late)
++    print(f'HID EventServices: {len(als_hid_bindings)} original bindings, vtables {als_hid_vtables} match the original diversities')
+ # The iPadOS 17 board drivers, unchanged: CPU frequency, WiFi, audio DSP (and the battery manager on it), speaker and microphone,
+ # brightness, battery and panel timing. Their classes derive from xnu's own (IOService, IOUserClient, IOPMPowerSource), so the native
+ # kernel flags give them the kernel's ABI. Classes registered late leave __mod_init_func; their probes run the initializers.
+@@ -1192,6 +1223,8 @@ sources += [KITS / name for name in ('SmmuBypass.h', 'AppsSmmuLock.h', 'UsbProbe
+             'ShengDisplayStandby.cpp', 'ShengDisplayStandby.h', 'ShengPanelPower.cpp', 'ShengPanelPower.h',
+             'ShengDscPps.h', 'ShengDpu9Backend.cpp', 'ShengDp.cpp', 'ShengDp.h', 'ShengDpCore.h', 'ShengQmpDpTables.h',
+             'ShengBattery.cpp', 'ShengBattmgr.c', 'ShengBattmgr.h', 'ShengAdc5Gen3.h', 'ShengChargeThermal.h',
++            'ShengPenPower.h', 'TouchPen.h', 'TouchPenStroke.h',
++            'ShengPenHidCore.h', 'ShengPenHidService.h', 'ShengPenHidService.cpp',
+             'QcomQrtr.h', 'QcomQrtr.c', 'ShengQrtr.c', 'QcomQshPb.h', 'QcomQshAls.h', 'ShengAls.c',
+             'QcomTftpQrtr.h', 'ShengTftp.c', 'QcomFastrpcProto.h', 'QcomFastrpcListener.h',
+             'ShengSensorsVfs.h', 'ShengSensorsRegistryData.h', 'ShengFastRpc.cpp')]
+diff --git a/scripts/check-sheng-pen-host.py b/scripts/check-sheng-pen-host.py
+new file mode 100644
+index 0000000..929f0e0
+--- /dev/null
++++ b/scripts/check-sheng-pen-host.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: BSD-2-Clause-Patent
++"""Host tests for opt-in Xiaomi Focus Pen (M80p) kernel modules:
++  - package/tests/sheng_pen_host.cpp (C++20 -Wall -Wextra -Werror)
++  - Pure C11 -Wpedantic check on ShengPenHidCore.h & ShengPenPower.h
++  - Pure integer (-mgeneral-regs-only) compile check on all 4 kernel stylus headers
++  - Python syntax check on scripts/build-gop-legacy-display-27.py
++  - Opt-in invariant check (board.toml untouched, TouchWake.h branch intact)
++Model tests only; none touches hardware."""
++import py_compile
++import shutil
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++PACKAGE = ROOT / 'kits/sheng' if (ROOT / 'kits/sheng').is_dir() else ROOT / 'package'
++
++cc = shutil.which('clang') or shutil.which('cc') or shutil.which('gcc')
++cxx = shutil.which('clang++') or shutil.which('c++') or shutil.which('g++')
++if not cc or not cxx:
++    raise SystemExit('FAIL: C/C++ compiler not found on PATH')
++
++with tempfile.TemporaryDirectory() as tmp:
++    tmp_path = Path(tmp)
++
++    # 1. C++20 unit test suite (ASan+UBSan when supported by host toolchain)
++    exe = tmp_path / 'sheng-pen-host'
++    base_cmd = [cxx, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
++                str(PACKAGE / 'tests/sheng_pen_host.cpp'), '-o', str(exe)]
++    san_cmd = [cxx, '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
++               '-fsanitize=address,undefined', str(PACKAGE / 'tests/sheng_pen_host.cpp'), '-o', str(exe)]
++    build = subprocess.run(san_cmd, capture_output=True, text=True)
++    if build.returncode != 0:
++        build = subprocess.run(base_cmd, capture_output=True, text=True)
++    if build.returncode != 0:
++        sys.stderr.write(build.stderr)
++        raise SystemExit('FAIL: sheng pen host tests (build)')
++    res = subprocess.run([str(exe)], capture_output=True, text=True)
++    sys.stderr.write(res.stderr)
++    if res.returncode != 0:
++        raise SystemExit('FAIL: sheng pen host tests (run)')
++    print(res.stdout.strip())
++
++    # 2. Pure C11 -Wpedantic check on C headers
++    c11_src = tmp_path / 'pen_c11_check.c'
++    c11_obj = tmp_path / 'pen_c11_check.o'
++    c11_src.write_text('#include "ShengPenHidCore.h"\n#include "ShengPenPower.h"\nint pen_c11_ok(void) { return 0; }\n',
++                       encoding='utf-8')
++    subprocess.run([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wpedantic',
++                    '-I', str(PACKAGE), '-c', str(c11_src), '-o', str(c11_obj)], check=True)
++    print('[PASS] C11 -Wpedantic check (ShengPenHidCore.h, ShengPenPower.h)')
++
++    # 3. Kernel integer-only (-mgeneral-regs-only) compile check
++    int_src = tmp_path / 'pen_intonly_check.cpp'
++    int_obj = tmp_path / 'pen_intonly_check.o'
++    int_src.write_text(
++        '#include "ShengPenHidCore.h"\n'
++        '#include "ShengPenPower.h"\n'
++        '#include "TouchPen.h"\n'
++        '#include "TouchPenStroke.h"\n'
++        'int pen_intonly_probe(const uint8_t *buf, size_t len, uint64_t now) {\n'
++        '    shengPen::Point pt = {};\n'
++        '    if (!shengPen::decode(buf, len, true, pt)) return 0;\n'
++        '    penStroke::StrokeState st = {};\n'
++        '    penStroke::Config cfg = {};\n'
++        '    auto out = st.onFrame(now, pt.x, pt.y, pt.tiltX, pt.tiltY, 1000u, now, true, pt.tipStrength, cfg);\n'
++        '    auto plan = sheng_pen_hid_plan_dispatch(0, out.inRange, out.tipDown, 0, 0);\n'
++        '    return out.x + out.y + (int)plan.count;\n'
++        '}\n',
++        encoding='utf-8',
++    )
++    subprocess.run([cxx, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-mgeneral-regs-only',
++                    '-I', str(PACKAGE), '-c', str(int_src), '-o', str(int_obj)], check=True)
++    print('[PASS] -mgeneral-regs-only check (TouchPen.h, TouchPenStroke.h, ShengPenHidCore.h, ShengPenPower.h)')
++
++    # 4. Syntax-check build-gop-legacy-display-27.py without polluting __pycache__
++    py_compile.compile(str(ROOT / 'scripts/build-gop-legacy-display-27.py'),
++                       cfile=str(tmp_path / 'build_gop.pyc'), doraise=True)
++    print('[PASS] py_compile scripts/build-gop-legacy-display-27.py')
++
++# 5. Verify opt-in default-off invariant and TouchWake.h integration
++board_toml = (ROOT / 'board.toml').read_text(encoding='utf-8')
++if 'touch-pen' in board_toml:
++    raise SystemExit('FAIL: board.toml must remain default-off (no touch-pen boot-arg)')
++touch_probe = (PACKAGE / 'TouchProbe.cpp').read_text(encoding='utf-8')
++start = touch_probe.index('if (work & TouchDisplayWake) {')
++branch = touch_probe[start:touch_probe.index('const auto lidAction', start)]
++if 'touch_wake_scan_live(' not in branch or 'lastCounter' in branch:
++    raise SystemExit('FAIL: TouchDisplayWake branch must keep using touch_wake_scan_live alone')
++print('PASS: sheng pen host tests (model only)')

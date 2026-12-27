@@ -1,7 +1,7 @@
-name: Sheng v1.0.0 AKS10 12GB R2 Location 328
+name: Sheng 12GB Location 328 + Focus Pen 318 R1
 on:
   push:
-    branches: [sheng-12g-loc328]
+    branches: [sheng-12g-pen318-r1]
 permissions:
   contents: read
   actions: read
@@ -208,6 +208,29 @@ jobs:
           git diff --check
           git diff --stat
 
+      - uses: actions/checkout@v4
+        with:
+          path: pen-src
+          sparse-checkout: .github/pen318
+          persist-credentials: false
+      - name: Integrate isolated M80p backport (sheng 318, HID 12, Novatek 9)
+        working-directory: device
+        run: |
+          set -euo pipefail
+          p="$GITHUB_WORKSPACE/pen-src/.github/pen318"
+          (cd "$p" && shasum -a 256 -c SHA256SUMS)
+          git apply --check "$p/318.patch"
+          git apply "$p/318.patch"
+          for item in "ShengHidInput 57ad33add7ec79c129c0c657307e009c2f09ff3a 12" "ShengNovatekTouch 3a7a0be1334fbebaea5081400e2d5481de4a26b4 9"; do
+            read -r name ref patch <<< "$item"
+            drv="drivers/$name"
+            test "$(git -C "$drv" rev-parse HEAD)" = "$ref"
+            git -C "$drv" worktree add --detach "$GITHUB_WORKSPACE/$name" "$ref"
+            git -C "$GITHUB_WORKSPACE/$name" apply "$p/$patch.patch"
+            git -C "$drv" apply "$p/$patch.patch"
+          done
+          clang++ -std=c++20 -O2 -Wall -Wextra -Werror package/tests/sheng_pen_host.cpp -o "$RUNNER_TEMP/pen-host"
+          "$RUNNER_TEMP/pen-host"
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
@@ -243,6 +266,8 @@ jobs:
             --ram "$RAM_TARGET"
             --gpu-backend native
             --local-module "driver:AppleKeyStoreState=$GITHUB_WORKSPACE/aks10"
+            --local-module "driver:ShengHidInput=$GITHUB_WORKSPACE/ShengHidInput"
+            --local-module "driver:ShengNovatekTouch=$GITHUB_WORKSPACE/ShengNovatekTouch"
             --unixnu ../UniXNU
             --uefi ../uefi-sheng
           )
@@ -282,7 +307,7 @@ jobs:
       - name: images
         uses: actions/upload-artifact@v4
         with:
-          name: sheng-loc328-12gb-${{ github.run_id }}-${{ github.run_attempt }}
+          name: sheng-pen318-12gb-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 3
           if-no-files-found: error
           path: |
