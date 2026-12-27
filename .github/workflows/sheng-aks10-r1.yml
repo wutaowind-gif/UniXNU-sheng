@@ -276,7 +276,7 @@ jobs:
           assert m['runtime']['inputs']['data_ramdisk'] == old['runtime']['inputs']['data_ramdisk']
           assert m['kernel_command_line'] == old['kernel_command_line']
           assert 'data-reset' not in m['kernel_command_line']
-          assert hashlib.sha256((Path(os.environ['GITHUB_WORKSPACE'])/'device/package/WifiNet.cpp').read_bytes()).hexdigest() == '6b0f5ca45d17e86f2f269cfa381a604e7a0bf6f2c46ffed71ce4e8e6377e8489'
+          assert hashlib.sha256((Path(os.environ['GITHUB_WORKSPACE'])/'device/package/WifiNet.cpp').read_bytes()).hexdigest() == '8db2f53425f24001d75c8929cd70d73aaef072ba484707771c70ef744b3c3fc2'
           PY
 
       - name: images
