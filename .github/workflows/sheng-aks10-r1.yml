@@ -1,4 +1,4 @@
-name: Sheng v1.0.0 AKS10 12GB R1
+name: Sheng v1.0.0 AKS10 12GB R2
 on:
   push:
     branches: [sheng-12g-aks10-r1]
@@ -113,6 +113,13 @@ jobs:
           git -C "$driver" fetch --no-tags --depth=1 https://github.com/UniXNU/AppleKeyStoreState.git refs/pull/10/head
           test "$(git -C "$driver" rev-parse FETCH_HEAD)" = "$new"
           git -C "$driver" checkout --detach "$new"
+          # The release driver runs submodule update. Pin the index as well as the worktree.
+          git add -- "$driver"
+          git submodule update --init --recursive -- "$driver"
+          test "$(git -C "$driver" rev-parse HEAD)" = "$new"
+          # Explicit local override outside the trees updated during release.
+          git -C "$driver" worktree add --detach "$GITHUB_WORKSPACE/aks10" "$new"
+          test "$(git -C "$GITHUB_WORKSPACE/aks10" rev-parse HEAD)" = "$new"
           python3 - "$old" "$new" <<'PY'
           from pathlib import Path
           import sys
@@ -212,6 +219,7 @@ jobs:
             --page-size "$PAGE_SIZE"
             --ram "$RAM_TARGET"
             --gpu-backend native
+            --local-module "driver:AppleKeyStoreState=$GITHUB_WORKSPACE/aks10"
             --unixnu ../UniXNU
             --uefi ../uefi-sheng
           )
@@ -247,7 +255,7 @@ jobs:
       - name: images
         uses: actions/upload-artifact@v4
         with:
-          name: sheng-aks10-12gb-${{ github.run_id }}-${{ github.run_attempt }}
+          name: sheng-aks10-r2-12gb-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 3
           if-no-files-found: error
           path: |
